@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Halycon Capston</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="game-wrapper">
+    <!-- Top Bar -->
+    <header class="top-bar">
+      <div class="brand-group">
+        <span class="brand-emblem" aria-hidden="true">⚓</span>
+        <span class="brand-title">HALYCON CAPSTON</span>
+      </div>
+
+      <div class="hud-readouts">
+        <div class="readout-chip">
+          <span class="chip-label">LEVEL</span>
+          <span id="ui-level" class="chip-value">1 / 5</span>
+        </div>
+        <div class="readout-chip">
+          <span class="chip-label">PRESSURE</span>
+          <span id="ui-pressure" class="chip-value">0%</span>
+        </div>
+        <div class="readout-chip">
+          <span class="chip-label">SCORE</span>
+          <span id="ui-score" class="chip-value">0</span>
+        </div>
+      </div>
+
+      <div class="top-actions">
+        <button id="btn-pause" class="tool-btn" type="button" title="Pause / Resume (P)">❚❚</button>
+        <button id="btn-restart" class="tool-btn" type="button" title="Restart Level (R)">⟳</button>
+        <button id="btn-sound" class="tool-btn" type="button" title="Toggle Sound (M)">🔊</button>
+      </div>
+    </header>
+
+    <!-- Fixed Logical 960x600 Canvas Stage -->
+    <main class="stage-container">
+      <div class="canvas-aspect-box">
+        <canvas id="game-canvas" width="960" height="600" aria-label="Halycon Capston Game Canvas"></canvas>
+
+        <!-- Start / Pause / Level Complete / Game Over Overlay -->
+        <div id="overlay-screen" class="overlay-screen">
+          <div class="overlay-card">
+            <div id="overlay-kicker" class="overlay-kicker">HARBOR LOCK ENGINEERING</div>
+            <h1 id="overlay-title" class="overlay-title">HALYCON CAPSTON</h1>
+            <p id="overlay-desc" class="overlay-desc">
+              Operate the dockside capstan to haul heavy barges safely into berth through shifting tides, reefs, and hydraulic pressure surges.
+            </p>
+            <div id="overlay-metrics" class="overlay-metrics hidden"></div>
+            <div class="overlay-controls-summary">
+              <span><kbd>D</kbd> / <kbd>→</kbd> / <kbd>Space</kbd> Haul</span>
+              <span><kbd>A</kbd> / <kbd>←</kbd> Slack</span>
+              <span><kbd>B</kbd> Brake</span>
+              <span><kbd>V</kbd> Vent Pressure</span>
+            </div>
+            <div class="overlay-buttons">
+              <button id="btn-overlay-primary" class="primary-btn" type="button">LAUNCH SHIFT</button>
+              <button id="btn-overlay-secondary" class="secondary-btn hidden" type="button">RESTART</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <!-- Touch & Quick Action Control Deck (Desktop + Mobile friendly) -->
+    <footer class="control-deck" aria-label="Capstan Controls">
+      <button id="ctrl-slack" class="deck-btn deck-slack" type="button">
+        <span class="deck-icon">◀</span>
+        <span class="deck-label">SLACK <small>(A / ←)</small></span>
+      </button>
+      <button id="ctrl-brake" class="deck-btn deck-brake" type="button" aria-pressed="false">
+        <span class="deck-icon">⛨</span>
+        <span class="deck-label">BRAKE <small>(B)</small></span>
+      </button>
+      <button id="ctrl-vent" class="deck-btn deck-vent" type="button">
+        <span class="deck-icon">💨</span>
+        <span class="deck-label">VENT <small>(V)</small></span>
+      </button>
+      <button id="ctrl-haul" class="deck-btn deck-haul" type="button">
+        <span class="deck-icon">⚙</span>
+        <span class="deck-label">HAUL CAPSTAN <small>(D / → / Space)</small></span>
+      </button>
+    </footer>
+  </div>
+
+  <script src="game.js"></script>
+</body>
+</html>
