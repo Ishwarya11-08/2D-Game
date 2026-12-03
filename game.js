@@ -10,6 +10,61 @@
   const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
   const lerp = (a, b, t) => a + (b - a) * t;
 
+  // Lightweight Object Pool to reuse short-lived particle & FX objects (zero GC churn)
+  const ParticlePool = {
+    free: Object.create(null),
+    stats: Object.create(null),
+
+    acquire(key, activeArr, maxCap) {
+      let freeList = this.free[key];
+      if (!freeList) {
+        freeList = [];
+        this.free[key] = freeList;
+      }
+      let st = this.stats[key];
+      if (!st) {
+        st = { reused: 0, allocated: 0 };
+        this.stats[key] = st;
+      }
+      if (activeArr.length >= maxCap) {
+        st.reused += 1;
+        return activeArr.shift();
+      }
+      if (freeList.length > 0) {
+        st.reused += 1;
+        return freeList.pop();
+      }
+      st.allocated += 1;
+      return {};
+    },
+
+    releaseAt(key, activeArr, idx, maxFree = 64) {
+      const dead = activeArr[idx];
+      const last = activeArr.pop();
+      if (idx < activeArr.length) activeArr[idx] = last;
+      if (!dead) return;
+      let freeList = this.free[key];
+      if (!freeList) {
+        freeList = [];
+        this.free[key] = freeList;
+      }
+      if (freeList.length < maxFree) freeList.push(dead);
+    },
+
+    releaseAll(key, activeArr, maxFree = 64) {
+      if (!activeArr || !activeArr.length) return;
+      let freeList = this.free[key];
+      if (!freeList) {
+        freeList = [];
+        this.free[key] = freeList;
+      }
+      while (activeArr.length > 0) {
+        const obj = activeArr.pop();
+        if (freeList.length < maxFree) freeList.push(obj);
+      }
+    },
+  };
+
   const GameState = {
     logicalWidth: LOGICAL_WIDTH,
     logicalHeight: LOGICAL_HEIGHT,
@@ -215,6 +270,22 @@
     lastEvent: '',
     eventCounts: {},
     cooldowns: {},
+    pendingTimers: [],
+
+    clearPending() {
+      while (this.pendingTimers.length > 0) {
+        clearTimeout(this.pendingTimers.pop());
+      }
+    },
+
+    scheduleTone(delayMs, fn) {
+      const id = setTimeout(() => {
+        const idx = this.pendingTimers.indexOf(id);
+        if (idx !== -1) this.pendingTimers.splice(idx, 1);
+        fn();
+      }, delayMs);
+      this.pendingTimers.push(id);
+    },
 
     trackEvent(name) {
       this.lastEvent = name;
@@ -473,18 +544,20 @@
     },
 
     levelClear() {
+      this.clearPending();
       this.trackEvent('victory');
       this.dockLock(true);
       [392, 493.88, 587.33, 783.99].forEach((f, idx) => {
-        setTimeout(() => this.playTone(f, 0.22, 'triangle', 0.11), idx * 90);
+        this.scheduleTone(idx * 90, () => this.playTone(f, 0.22, 'triangle', 0.11));
       });
     },
 
     gameOver() {
+      this.clearPending();
       this.trackEvent('failure');
       this.metalImpact(1.3);
       [260, 210, 155].forEach((f, idx) => {
-        setTimeout(() => this.playTone(f, 0.24, 'sawtooth', 0.09), idx * 110);
+        this.scheduleTone(idx * 110, () => this.playTone(f, 0.24, 'sawtooth', 0.09));
       });
     },
   };
@@ -752,6 +825,15 @@
 
       GameState.levelTime = 0;
       GameState.failReason = '';
+      GameState.camera.shakeTime = 0;
+      GameState.camera.shakeMag = 0;
+      ParticlePool.releaseAll('ripple', GameState.water.ripples);
+      ParticlePool.releaseAll('splash', GameState.water.splashes);
+      ParticlePool.releaseAll('steam', GameState.pressure.steamParticles);
+      ParticlePool.releaseAll('spark', GameState.ratchetSparks);
+      ParticlePool.releaseAll('foam', GameState.fx.foamParticles);
+      ParticlePool.releaseAll('smoke', GameState.fx.smokeParticles);
+      ParticlePool.releaseAll('dock', GameState.fx.dockParticles);
       GameState.collisions = {
         inDockingZone: false,
         inEddy: false,
@@ -885,57 +967,54 @@
   };
 
   // =========================================================================
-  // 3c. Performance-Bounded Particle Effects System (Foam, Funnel Smoke, Docking)
+  // 3c. Performance-Bounded Pooled Particle Effects System (Foam, Smoke, Docking)
   // =========================================================================
   const FxSystem = {
     spawnFoam(x, y, vx = 0, count = 2) {
       const pool = GameState.fx.foamParticles;
       for (let i = 0; i < count; i++) {
-        if (pool.length >= 36) pool.shift();
-        pool.push({
-          x: x + (Math.random() - 0.5) * 14,
-          y: y + (Math.random() - 0.5) * 4,
-          vx: vx + (Math.random() - 0.5) * 28,
-          vy: -(10 + Math.random() * 24),
-          r: 1.6 + Math.random() * 2.4,
-          life: 0,
-          maxLife: 0.45 + Math.random() * 0.35,
-        });
+        const p = ParticlePool.acquire('foam', pool, 36);
+        p.x = x + (Math.random() - 0.5) * 14;
+        p.y = y + (Math.random() - 0.5) * 4;
+        p.vx = vx + (Math.random() - 0.5) * 28;
+        p.vy = -(10 + Math.random() * 24);
+        p.r = 1.6 + Math.random() * 2.4;
+        p.life = 0;
+        p.maxLife = 0.45 + Math.random() * 0.35;
+        pool.push(p);
       }
     },
 
     spawnSmoke(x, y, count = 1) {
       const pool = GameState.fx.smokeParticles;
       for (let i = 0; i < count; i++) {
-        if (pool.length >= 24) pool.shift();
-        pool.push({
-          x: x + (Math.random() - 0.5) * 4,
-          y,
-          vx: 14 + Math.random() * 18,
-          vy: -(22 + Math.random() * 20),
-          r: 3.5 + Math.random() * 3.5,
-          life: 0,
-          maxLife: 0.9 + Math.random() * 0.5,
-        });
+        const p = ParticlePool.acquire('smoke', pool, 24);
+        p.x = x + (Math.random() - 0.5) * 4;
+        p.y = y;
+        p.vx = 14 + Math.random() * 18;
+        p.vy = -(22 + Math.random() * 20);
+        p.r = 3.5 + Math.random() * 3.5;
+        p.life = 0;
+        p.maxLife = 0.9 + Math.random() * 0.5;
+        pool.push(p);
       }
     },
 
     spawnDockSparks(x, y, count = 4) {
       const pool = GameState.fx.dockParticles;
       for (let i = 0; i < count; i++) {
-        if (pool.length >= 32) pool.shift();
+        const p = ParticlePool.acquire('dock', pool, 32);
         const a = Math.random() * Math.PI * 2;
         const spd = 25 + Math.random() * 75;
-        pool.push({
-          x,
-          y,
-          vx: Math.cos(a) * spd,
-          vy: Math.sin(a) * spd - 24,
-          r: 2.0 + Math.random() * 2.2,
-          life: 0,
-          maxLife: 0.55 + Math.random() * 0.4,
-          color: i % 2 === 0 ? '#34d399' : '#fde047',
-        });
+        p.x = x;
+        p.y = y;
+        p.vx = Math.cos(a) * spd;
+        p.vy = Math.sin(a) * spd - 24;
+        p.r = 2.0 + Math.random() * 2.2;
+        p.life = 0;
+        p.maxLife = 0.55 + Math.random() * 0.4;
+        p.color = i % 2 === 0 ? '#34d399' : '#fde047';
+        pool.push(p);
       }
     },
 
@@ -945,7 +1024,7 @@
         const p = fx.foamParticles[i];
         p.life += dt;
         if (p.life >= p.maxLife) {
-          fx.foamParticles.splice(i, 1);
+          ParticlePool.releaseAt('foam', fx.foamParticles, i);
           continue;
         }
         p.x += p.vx * dt;
@@ -957,7 +1036,7 @@
         const p = fx.smokeParticles[i];
         p.life += dt;
         if (p.life >= p.maxLife) {
-          fx.smokeParticles.splice(i, 1);
+          ParticlePool.releaseAt('smoke', fx.smokeParticles, i);
           continue;
         }
         p.x += p.vx * dt;
@@ -969,7 +1048,7 @@
         const p = fx.dockParticles[i];
         p.life += dt;
         if (p.life >= p.maxLife) {
-          fx.dockParticles.splice(i, 1);
+          ParticlePool.releaseAt('dock', fx.dockParticles, i);
           continue;
         }
         p.x += p.vx * dt;
@@ -1260,16 +1339,15 @@
     },
 
     spawnRipple(x, y, maxRadius = 26) {
-      if (GameState.water.ripples.length >= 28) GameState.water.ripples.shift();
-      GameState.water.ripples.push({
-        x,
-        y,
-        rx: 5,
-        ry: 2.2,
-        maxRx: maxRadius,
-        life: 0,
-        maxLife: 0.75 + Math.random() * 0.35,
-      });
+      const rp = ParticlePool.acquire('ripple', GameState.water.ripples, 28);
+      rp.x = x;
+      rp.y = y;
+      rp.rx = 5;
+      rp.ry = 2.2;
+      rp.maxRx = maxRadius;
+      rp.life = 0;
+      rp.maxLife = 0.75 + Math.random() * 0.35;
+      GameState.water.ripples.push(rp);
     },
 
     disturb(x, velocityImpulse, radiusPx = 36) {
@@ -1292,17 +1370,17 @@
     },
 
     spawnSplash(x, y, count = 6) {
+      const pool = GameState.water.splashes;
       for (let i = 0; i < count; i++) {
-        if (GameState.water.splashes.length >= 48) GameState.water.splashes.shift();
-        GameState.water.splashes.push({
-          x: x + (Math.random() - 0.5) * 20,
-          y,
-          vx: (Math.random() - 0.5) * 90,
-          vy: -(40 + Math.random() * 95),
-          r: 1.8 + Math.random() * 2.5,
-          life: 0,
-          maxLife: 0.45 + Math.random() * 0.35,
-        });
+        const s = ParticlePool.acquire('splash', pool, 48);
+        s.x = x + (Math.random() - 0.5) * 20;
+        s.y = y;
+        s.vx = (Math.random() - 0.5) * 90;
+        s.vy = -(40 + Math.random() * 95);
+        s.r = 1.8 + Math.random() * 2.5;
+        s.life = 0;
+        s.maxLife = 0.45 + Math.random() * 0.35;
+        pool.push(s);
       }
     },
 
@@ -1418,7 +1496,7 @@
         const rp = w.ripples[i];
         rp.life += dt;
         if (rp.life >= rp.maxLife) {
-          w.ripples.splice(i, 1);
+          ParticlePool.releaseAt('ripple', w.ripples, i);
           continue;
         }
         const t = rp.life / rp.maxLife;
@@ -1431,7 +1509,7 @@
         const s = w.splashes[i];
         s.life += dt;
         if (s.life >= s.maxLife) {
-          w.splashes.splice(i, 1);
+          ParticlePool.releaseAt('splash', w.splashes, i);
           continue;
         }
         s.x += s.vx * dt;
@@ -1477,16 +1555,17 @@
     spawnRatchetSparks(cap, count = 4) {
       const sx = cap.x + cap.radius * 0.78;
       const sy = cap.y - cap.radius * 0.72;
+      const pool = GameState.ratchetSparks;
       for (let i = 0; i < count; i++) {
-        GameState.ratchetSparks.push({
-          x: sx,
-          y: sy,
-          vx: 25 + Math.random() * 85,
-          vy: -(30 + Math.random() * 85),
-          life: 0,
-          maxLife: 0.22 + Math.random() * 0.18,
-          color: Math.random() < 0.5 ? '#fde047' : '#fb923c',
-        });
+        const sp = ParticlePool.acquire('spark', pool, 32);
+        sp.x = sx;
+        sp.y = sy;
+        sp.vx = 25 + Math.random() * 85;
+        sp.vy = -(30 + Math.random() * 85);
+        sp.life = 0;
+        sp.maxLife = 0.22 + Math.random() * 0.18;
+        sp.color = Math.random() < 0.5 ? '#fde047' : '#fb923c';
+        pool.push(sp);
       }
     },
 
@@ -1692,7 +1771,7 @@
         const sp = GameState.ratchetSparks[i];
         sp.life += dt;
         if (sp.life >= sp.maxLife) {
-          GameState.ratchetSparks.splice(i, 1);
+          ParticlePool.releaseAt('spark', GameState.ratchetSparks, i);
           continue;
         }
         sp.x += sp.vx * dt;
@@ -1877,143 +1956,207 @@
 
     update(dt) {
       const ch = GameState.chain;
+      const safeDt = Math.max(0, Math.min(dt, 0.05));
+      if (safeDt <= 0) return;
+
       const p0 = this.getCapstanAttach();
       const p1 = this.getBargeAttach();
       const count = ch.linkCount;
       if (ch.links.length !== count + 1) this.init();
 
       const current = WaterSystem.getEffectiveCurrent(GameState.elapsedTime);
-      const stepDt = Math.min(dt, 0.025);
+      const maxSubDt = 1 / 60;
+      const subSteps = Math.max(1, Math.ceil(safeDt / maxSubDt));
+      const stepDt = safeDt / subSteps;
       const segLen = ch.currentLength / count;
+      const wState = GameState.water;
+      const sel = CapstanSystem.getSelected();
+      const capNodes = GameState.capstans;
 
-      // 1. Verlet integration for main anchor chain links
       let chainInEddy = false;
       let chainEddyStress = 0;
-      const wState = GameState.water;
-      for (let i = 1; i < count; i++) {
-        const pt = ch.links[i];
-        const vx = (pt.x - pt.oldX);
-        const vy = (pt.y - pt.oldY);
-        pt.oldX = pt.x;
-        pt.oldY = pt.y;
+      let snags = 0;
 
-        const waterY = WaterSystem.getSurfaceY(pt.x);
-        const submerged = pt.y > waterY;
-        let damping = submerged ? 0.88 : 0.96;
-        const gravity = submerged ? 175 : 460;
-        const currentPush = submerged ? current * 0.35 : 0;
-        let eddyDispX = 0;
-        let eddyDispY = 0;
+      for (let sub = 0; sub < subSteps; sub++) {
+        // 1. Frame-rate-independent Verlet integration for main anchor chain links
+        chainInEddy = false;
+        chainEddyStress = 0;
+        for (let i = 1; i < count; i++) {
+          const pt = ch.links[i];
+          const velScale = pt.prevStepDt ? stepDt / pt.prevStepDt : 1;
+          const vx = (pt.x - pt.oldX) * velScale;
+          const vy = (pt.y - pt.oldY) * velScale;
+          pt.oldX = pt.x;
+          pt.oldY = pt.y;
+          pt.prevStepDt = stepDt;
 
-        // Check if chain link entered an active moon-tide eddy danger radius
+          const waterY = WaterSystem.getSurfaceY(pt.x);
+          const submerged = pt.y > waterY;
+          let baseDamp = submerged ? 0.88 : 0.96;
+          const gravity = submerged ? 175 : 460;
+          const currentPush = submerged ? current * 0.35 : 0;
+          let eddyDispX = 0;
+          let eddyDispY = 0;
+
+          if (wState.eddiesActive && wState.eddies && wState.eddies.length) {
+            for (const ed of wState.eddies) {
+              if (!ed.active || ed.state !== 'active') continue;
+              const dRad = ed.dangerRadius || ed.radius;
+              const dx = pt.x - ed.x;
+              const dy = pt.y - ed.y;
+              const dSq = dx * dx + dy * dy;
+              if (dSq < dRad * dRad) {
+                chainInEddy = true;
+                const d = Math.sqrt(dSq) || 1;
+                const falloff = 1 - d / dRad;
+                const rotDir = ed.direction ?? ed.dir ?? 1;
+                const inten = ed.intensity ?? 1;
+                const tx = -dy / d;
+                const ty = dx / d;
+                eddyDispX += (tx * rotDir * 28 + 18) * inten * falloff * stepDt;
+                eddyDispY += (ty * rotDir * 22 + 12) * inten * falloff * stepDt;
+                baseDamp *= 0.86;
+                chainEddyStress = Math.max(chainEddyStress, 0.12 * inten);
+              }
+            }
+          }
+
+          const damping = Math.pow(baseDamp, stepDt * 60);
+          const ratchetJitter =
+            sel && Math.abs(sel.angularVelocity) > 0.35 && ch.tension > 0.25
+              ? (Math.sin(GameState.elapsedTime * 42 + i) * 18 * ch.tension)
+              : 0;
+
+          pt.x += vx * damping + currentPush * stepDt * stepDt * 8 + eddyDispX;
+          pt.y += vy * damping + (gravity + ratchetJitter) * stepDt * stepDt + eddyDispY;
+        }
+
+        // Segment-based sweep check against active eddy danger radii
         if (wState.eddiesActive && wState.eddies && wState.eddies.length) {
           for (const ed of wState.eddies) {
             if (!ed.active || ed.state !== 'active') continue;
             const dRad = ed.dangerRadius || ed.radius;
-            const dx = pt.x - ed.x;
-            const dy = pt.y - ed.y;
-            const dSq = dx * dx + dy * dy;
-            if (dSq < dRad * dRad) {
-              chainInEddy = true;
-              const d = Math.sqrt(dSq) || 1;
-              const falloff = 1 - d / dRad;
-              const rotDir = ed.direction ?? ed.dir ?? 1;
-              const inten = ed.intensity ?? 1;
-              // Spiral tangential swirl + extra water drag & seaward pull
-              const tx = -dy / d;
-              const ty = dx / d;
-              eddyDispX += (tx * rotDir * 28 + 18) * inten * falloff * stepDt;
-              eddyDispY += (ty * rotDir * 22 + 12) * inten * falloff * stepDt;
-              damping *= 0.86;
-              chainEddyStress = Math.max(chainEddyStress, 0.12 * inten);
+            for (let i = 0; i < count; i++) {
+              const eHit = PhysicsSystem.segmentVsCircle(ch.links[i], ch.links[i + 1], { x: ed.x, y: ed.y, r: dRad });
+              if (eHit.hit) {
+                chainInEddy = true;
+                chainEddyStress = Math.max(chainEddyStress, 0.12 * (ed.intensity ?? 1));
+                break;
+              }
             }
           }
         }
 
-        // Subtle mechanical ratchet jitter when hauling under tension
-        const sel = CapstanSystem.getSelected();
-        const ratchetJitter =
-          sel && Math.abs(sel.angularVelocity) > 0.35 && ch.tension > 0.25
-            ? (Math.sin(GameState.elapsedTime * 42 + i) * 18 * ch.tension)
-            : 0;
+        // 2. Iterative distance constraint solver + environmental collisions
+        snags = 0;
+        const iterations = 12;
+        for (let iter = 0; iter < iterations; iter++) {
+          ch.links[0].x = p0.x;
+          ch.links[0].y = p0.y;
+          ch.links[count].x = p1.x;
+          ch.links[count].y = p1.y;
 
-        pt.x += vx * damping + currentPush * stepDt * stepDt * 8 + eddyDispX;
-        pt.y += vy * damping + (gravity + ratchetJitter) * stepDt * stepDt + eddyDispY;
-      }
-
-      // Segment-based sweep check against active eddy danger radii
-      if (wState.eddiesActive && wState.eddies && wState.eddies.length) {
-        for (const ed of wState.eddies) {
-          if (!ed.active || ed.state !== 'active') continue;
-          const dRad = ed.dangerRadius || ed.radius;
           for (let i = 0; i < count; i++) {
-            const eHit = PhysicsSystem.segmentVsCircle(ch.links[i], ch.links[i + 1], { x: ed.x, y: ed.y, r: dRad });
-            if (eHit.hit) {
-              chainInEddy = true;
-              chainEddyStress = Math.max(chainEddyStress, 0.12 * (ed.intensity ?? 1));
-              break;
+            const a = ch.links[i];
+            const b = ch.links[i + 1];
+            const dx = b.x - a.x;
+            const dy = b.y - a.y;
+            const dist = Math.hypot(dx, dy) || 0.0001;
+            const diff = (dist - segLen) / dist;
+
+            if (i === 0) {
+              b.x -= dx * diff;
+              b.y -= dy * diff;
+            } else if (i + 1 === count) {
+              a.x += dx * diff;
+              a.y += dy * diff;
+            } else {
+              a.x += dx * diff * 0.5;
+              a.y += dy * diff * 0.5;
+              b.x -= dx * diff * 0.5;
+              b.y -= dy * diff * 0.5;
+            }
+          }
+
+          if (iter >= iterations - 3) {
+            for (let i = 1; i < count; i++) {
+              if (this.collideLinkWithEnvironment(ch.links[i]) && iter === iterations - 1) {
+                snags += 1;
+              }
+            }
+            for (let i = 0; i < count; i++) {
+              const segSnag = this.collideSegmentWithEnvironment(
+                ch.links[i],
+                ch.links[i + 1],
+                i === 0,
+                i + 1 === count
+              );
+              if (segSnag && iter === iterations - 1) {
+                snags += 1;
+              }
+            }
+          }
+        }
+
+        // 3. Update interconnecting Verlet chains between capstan nodes
+        for (const ic of ch.interChains) {
+          const fromNode = capNodes[ic.fromIdx];
+          const toNode = capNodes[ic.toIdx];
+          if (!fromNode || !toNode) continue;
+          const aPinX = fromNode.x + fromNode.radius * 0.65;
+          const aPinY = fromNode.y + 4;
+          const bPinX = toNode.x - toNode.radius * 0.72;
+          const bPinY = toNode.y + 4;
+          const segCount = ic.links.length - 1;
+          const tautness = fromNode.brakeEngaged || toNode.brakeEngaged || ch.tension > 0.35 ? 0.98 : 1.07;
+          const icSegLen = (Math.hypot(bPinX - aPinX, bPinY - aPinY) * tautness) / segCount;
+          const icDamping = Math.pow(0.88, stepDt * 60);
+
+          for (let j = 1; j < segCount; j++) {
+            const p = ic.links[j];
+            const velScale = p.prevStepDt ? stepDt / p.prevStepDt : 1;
+            const vx = (p.x - p.oldX) * velScale * icDamping;
+            const vy = (p.y - p.oldY) * velScale * icDamping;
+            p.oldX = p.x;
+            p.oldY = p.y;
+            p.prevStepDt = stepDt;
+            p.x += vx;
+            p.y += vy + 320 * stepDt * stepDt;
+          }
+          for (let iter = 0; iter < 6; iter++) {
+            ic.links[0].x = aPinX;
+            ic.links[0].y = aPinY;
+            ic.links[segCount].x = bPinX;
+            ic.links[segCount].y = bPinY;
+            for (let j = 0; j < segCount; j++) {
+              const pA = ic.links[j];
+              const pB = ic.links[j + 1];
+              const dx = pB.x - pA.x;
+              const dy = pB.y - pA.y;
+              const d = Math.hypot(dx, dy) || 0.0001;
+              const diff = (d - icSegLen) / d;
+              if (j === 0) {
+                pB.x -= dx * diff;
+                pB.y -= dy * diff;
+              } else if (j + 1 === segCount) {
+                pA.x += dx * diff;
+                pA.y += dy * diff;
+              } else {
+                pA.x += dx * diff * 0.5;
+                pA.y += dy * diff * 0.5;
+                pB.x -= dx * diff * 0.5;
+                pB.y -= dy * diff * 0.5;
+              }
             }
           }
         }
       }
+
       GameState.collisions.chainInEddy = chainInEddy;
-
-      // 2. Iterative distance constraint solver + environmental collisions
-      let snags = 0;
-      const iterations = 12;
-      for (let iter = 0; iter < iterations; iter++) {
-        ch.links[0].x = p0.x;
-        ch.links[0].y = p0.y;
-        ch.links[count].x = p1.x;
-        ch.links[count].y = p1.y;
-
-        for (let i = 0; i < count; i++) {
-          const a = ch.links[i];
-          const b = ch.links[i + 1];
-          const dx = b.x - a.x;
-          const dy = b.y - a.y;
-          const dist = Math.hypot(dx, dy) || 0.0001;
-          const diff = (dist - segLen) / dist;
-
-          if (i === 0) {
-            b.x -= dx * diff;
-            b.y -= dy * diff;
-          } else if (i + 1 === count) {
-            a.x += dx * diff;
-            a.y += dy * diff;
-          } else {
-            a.x += dx * diff * 0.5;
-            a.y += dy * diff * 0.5;
-            b.x -= dx * diff * 0.5;
-            b.y -= dy * diff * 0.5;
-          }
-        }
-
-        // Segment-based collision passes for chain links (prevents tunneling)
-        if (iter >= iterations - 3) {
-          for (let i = 1; i < count; i++) {
-            if (this.collideLinkWithEnvironment(ch.links[i]) && iter === iterations - 1) {
-              snags += 1;
-            }
-          }
-          for (let i = 0; i < count; i++) {
-            const segSnag = this.collideSegmentWithEnvironment(
-              ch.links[i],
-              ch.links[i + 1],
-              i === 0,
-              i + 1 === count
-            );
-            if (segSnag && iter === iterations - 1) {
-              snags += 1;
-            }
-          }
-        }
-      }
       ch.snagCount = snags;
       GameState.collisions.chainSnags = snags;
       if (snags > 0) SoundSystem.chainRattle(1);
 
-      // Compute actual path length along deformed chain (captures snagging tension too!)
       let pathLen = 0;
       for (let i = 0; i < count; i++) {
         pathLen += Math.hypot(
@@ -2028,58 +2171,9 @@
         effectiveStretch > 0
           ? clamp(effectiveStretch / 42 + snagBonus, 0, 1)
           : snagBonus;
-      ch.tension = lerp(ch.tension, targetTension, clamp(dt * 12, 0, 1));
+      ch.tension = lerp(ch.tension, targetTension, 1 - Math.exp(-12 * safeDt));
       if (ch.tension > 0.74) {
         SoundSystem.mechanicalStrain(ch.tension);
-      }
-
-      // 3. Update interconnecting Verlet chains between capstan nodes
-      const capNodes = GameState.capstans;
-      for (const ic of ch.interChains) {
-        const fromNode = capNodes[ic.fromIdx];
-        const toNode = capNodes[ic.toIdx];
-        if (!fromNode || !toNode) continue;
-        const aPin = { x: fromNode.x + fromNode.radius * 0.65, y: fromNode.y + 4 };
-        const bPin = { x: toNode.x - toNode.radius * 0.72, y: toNode.y + 4 };
-        const segCount = ic.links.length - 1;
-        const tautness = fromNode.brakeEngaged || toNode.brakeEngaged || ch.tension > 0.35 ? 0.98 : 1.07;
-        const icSegLen = (Math.hypot(bPin.x - aPin.x, bPin.y - aPin.y) * tautness) / segCount;
-
-        for (let j = 1; j < segCount; j++) {
-          const p = ic.links[j];
-          const vx = (p.x - p.oldX) * 0.88;
-          const vy = (p.y - p.oldY) * 0.88;
-          p.oldX = p.x;
-          p.oldY = p.y;
-          p.x += vx;
-          p.y += vy + 320 * stepDt * stepDt;
-        }
-        for (let iter = 0; iter < 6; iter++) {
-          ic.links[0].x = aPin.x;
-          ic.links[0].y = aPin.y;
-          ic.links[segCount].x = bPin.x;
-          ic.links[segCount].y = bPin.y;
-          for (let j = 0; j < segCount; j++) {
-            const pA = ic.links[j];
-            const pB = ic.links[j + 1];
-            const dx = pB.x - pA.x;
-            const dy = pB.y - pA.y;
-            const d = Math.hypot(dx, dy) || 0.0001;
-            const diff = (d - icSegLen) / d;
-            if (j === 0) {
-              pB.x -= dx * diff;
-              pB.y -= dy * diff;
-            } else if (j + 1 === segCount) {
-              pA.x += dx * diff;
-              pA.y += dy * diff;
-            } else {
-              pA.x += dx * diff * 0.5;
-              pA.y += dy * diff * 0.5;
-              pB.x -= dx * diff * 0.5;
-              pB.y -= dy * diff * 0.5;
-            }
-          }
-        }
       }
     },
   };
@@ -2243,16 +2337,17 @@
     alarmTimer: 0,
 
     spawnSteam(x, y, count = 4) {
+      const pool = GameState.pressure.steamParticles;
       for (let i = 0; i < count; i++) {
-        GameState.pressure.steamParticles.push({
-          x: x + (Math.random() - 0.5) * 10,
-          y,
-          vx: (Math.random() - 0.5) * 35 - 15,
-          vy: -(55 + Math.random() * 65),
-          r: 4 + Math.random() * 6,
-          life: 0,
-          maxLife: 0.5 + Math.random() * 0.35,
-        });
+        const s = ParticlePool.acquire('steam', pool, 36);
+        s.x = x + (Math.random() - 0.5) * 10;
+        s.y = y;
+        s.vx = (Math.random() - 0.5) * 35 - 15;
+        s.vy = -(55 + Math.random() * 65);
+        s.r = 4 + Math.random() * 6;
+        s.life = 0;
+        s.maxLife = 0.5 + Math.random() * 0.35;
+        pool.push(s);
       }
     },
 
@@ -2399,7 +2494,7 @@
         const s = pr.steamParticles[i];
         s.life += dt;
         if (s.life >= s.maxLife) {
-          pr.steamParticles.splice(i, 1);
+          ParticlePool.releaseAt('steam', pr.steamParticles, i);
           continue;
         }
         s.x += s.vx * dt;
@@ -2548,10 +2643,24 @@
         return { hit: false, overlap: 0, nx: 0, ny: 0, mtvX: 0, mtvY: 0 };
       }
 
-      // Orient normal from polyB toward polyA
-      const cA = polyA.reduce((acc, p) => ({ x: acc.x + p.x / polyA.length, y: acc.y + p.y / polyA.length }), { x: 0, y: 0 });
-      const cB = polyB.reduce((acc, p) => ({ x: acc.x + p.x / polyB.length, y: acc.y + p.y / polyB.length }), { x: 0, y: 0 });
-      if ((cA.x - cB.x) * bestAxis.x + (cA.y - cB.y) * bestAxis.y < 0) {
+      // Orient normal from polyB toward polyA (zero-alloc scalar centroids)
+      let axSum = 0;
+      let aySum = 0;
+      for (let i = 0; i < polyA.length; i++) {
+        axSum += polyA[i].x;
+        aySum += polyA[i].y;
+      }
+      let bxSum = 0;
+      let bySum = 0;
+      for (let i = 0; i < polyB.length; i++) {
+        bxSum += polyB[i].x;
+        bySum += polyB[i].y;
+      }
+      const cAx = axSum / polyA.length;
+      const cAy = aySum / polyA.length;
+      const cBx = bxSum / polyB.length;
+      const cBy = bySum / polyB.length;
+      if ((cAx - cBx) * bestAxis.x + (cAy - cBy) * bestAxis.y < 0) {
         bestAxis.x = -bestAxis.x;
         bestAxis.y = -bestAxis.y;
       }
@@ -2566,6 +2675,27 @@
       };
     },
 
+    _rockyBoundaryPolys: [
+      [
+        { x: 0, y: 332 },
+        { x: 165, y: 332 },
+        { x: 165, y: 600 },
+        { x: 0, y: 600 },
+      ],
+      [
+        { x: 880, y: 360 },
+        { x: 960, y: 338 },
+        { x: 960, y: 600 },
+        { x: 874, y: 600 },
+      ],
+    ],
+    _bargePolyScratch: [
+      { x: 0, y: 0 },
+      { x: 0, y: 0 },
+      { x: 0, y: 0 },
+      { x: 0, y: 0 },
+    ],
+
     // --- Shape Helpers ---
     getBargeRect(b) {
       const hw = b.width * 0.46;
@@ -2573,21 +2703,30 @@
       return { x: b.x - hw, y: b.y - hh, w: hw * 2, h: hh * 2 };
     },
 
-    getBargePolygon(b) {
+    getBargePolygon(b, out = null) {
       const hw = b.width * 0.48;
       const hh = b.height * 0.45;
       const cos = Math.cos(b.angle);
       const sin = Math.sin(b.angle);
-      const local = [
-        { x: -hw, y: -hh },
-        { x: hw, y: -hh },
-        { x: hw - 14, y: hh },
-        { x: -hw + 16, y: hh },
+      const target = out || [
+        { x: 0, y: 0 },
+        { x: 0, y: 0 },
+        { x: 0, y: 0 },
+        { x: 0, y: 0 },
       ];
-      return local.map((p) => ({
-        x: b.x + p.x * cos - p.y * sin,
-        y: b.y + p.x * sin + p.y * cos,
-      }));
+      const lx0 = -hw, ly0 = -hh;
+      const lx1 = hw, ly1 = -hh;
+      const lx2 = hw - 14, ly2 = hh;
+      const lx3 = -hw + 16, ly3 = hh;
+      target[0].x = b.x + lx0 * cos - ly0 * sin;
+      target[0].y = b.y + lx0 * sin + ly0 * cos;
+      target[1].x = b.x + lx1 * cos - ly1 * sin;
+      target[1].y = b.y + lx1 * sin + ly1 * cos;
+      target[2].x = b.x + lx2 * cos - ly2 * sin;
+      target[2].y = b.y + lx2 * sin + ly2 * cos;
+      target[3].x = b.x + lx3 * cos - ly3 * sin;
+      target[3].y = b.y + lx3 * sin + ly3 * cos;
+      return target;
     },
 
     getDockingZoneRect(b) {
@@ -2600,22 +2739,7 @@
     },
 
     getRockyBoundaryPolygons() {
-      return [
-        // Left rocky coastal boundary shelf
-        [
-          { x: 0, y: 332 },
-          { x: 165, y: 332 },
-          { x: 165, y: 600 },
-          { x: 0, y: 600 },
-        ],
-        // Right rocky cove headland boundary
-        [
-          { x: 880, y: 360 },
-          { x: 960, y: 338 },
-          { x: 960, y: 600 },
-          { x: 874, y: 600 },
-        ],
-      ];
+      return this._rockyBoundaryPolys;
     },
 
     update(dt, time) {
@@ -2635,7 +2759,7 @@
         b.x <= b.berthMaxX;
 
       // 2. Barge Hull Polygon vs. Rocky Coastal Boundaries (SAT Polygon collision + separation)
-      const bargePoly = this.getBargePolygon(b);
+      const bargePoly = this.getBargePolygon(b, this._bargePolyScratch);
       const rockPolys = this.getRockyBoundaryPolygons();
       for (let rIdx = 0; rIdx < rockPolys.length; rIdx++) {
         const sat = this.polygonVsPolygon(bargePoly, rockPolys[rIdx]);
@@ -2807,6 +2931,23 @@
   // =========================================================================
   const InputSystem = {
     canvas: null,
+    holdButtons: [],
+
+    resetInput() {
+      const inp = GameState.input;
+      inp.haul = false;
+      inp.slack = false;
+      inp.vent = false;
+      inp.trimUp = false;
+      inp.trimDown = false;
+      inp.brakeToggleQueued = false;
+      inp.pointerDown = false;
+      inp.pointerOnCapstan = false;
+      inp.hoverCapstanIndex = -1;
+      for (const btn of this.holdButtons) {
+        if (btn && btn.classList) btn.classList.remove('active');
+      }
+    },
 
     toLogicalPoint(clientX, clientY) {
       const rect = this.canvas.getBoundingClientRect();
@@ -2895,6 +3036,10 @@
             GameEngine.returnToMenu();
           }
         }
+      });
+
+      window.addEventListener('blur', () => {
+        this.resetInput();
       });
 
       window.addEventListener('keyup', (e) => {
@@ -3021,6 +3166,8 @@
 
     bindHoldButton(id, inputField) {
       const btn = document.getElementById(id);
+      if (!btn) return;
+      this.holdButtons.push(btn);
       const start = (e) => {
         e.preventDefault();
         GameState.input[inputField] = true;
@@ -3041,6 +3188,26 @@
   // 11. Rendering System (Layered Sheltered Cove & Tidepool, Fixed 960x600)
   // =========================================================================
   const Renderer = {
+    _sprites: Object.create(null),
+
+    getOrBuildSprite(key, width, height, drawFn) {
+      if (this._sprites[key]) return this._sprites[key];
+      if (typeof document === 'undefined' || typeof document.createElement !== 'function') return null;
+      const offCanvas = document.createElement('canvas');
+      if (!offCanvas || typeof offCanvas.getContext !== 'function') return null;
+      offCanvas.width = width;
+      offCanvas.height = height;
+      const offCtx = offCanvas.getContext('2d');
+      if (!offCtx) return null;
+      drawFn(offCtx);
+      this._sprites[key] = offCanvas;
+      return offCanvas;
+    },
+
+    invalidateCaches() {
+      this._sprites = Object.create(null);
+    },
+
     render(ctx) {
       const t = GameState.elapsedTime;
       ctx.save();
@@ -3084,9 +3251,10 @@
       ctx.restore();
     },
 
-    drawSkyAndBackdrop(ctx, t) {
+    _drawStaticSkyAndSeabed(ctx) {
+      const baseY = GameState.water.baseY;
       // Twilight-to-dawn sheltered cove sky
-      const sky = ctx.createLinearGradient(0, 0, 0, GameState.water.baseY + 25);
+      const sky = ctx.createLinearGradient(0, 0, 0, baseY + 25);
       sky.addColorStop(0, '#071426');
       sky.addColorStop(0.45, '#112c46');
       sky.addColorStop(0.78, '#1e4a63');
@@ -3103,31 +3271,13 @@
       sunGlow.addColorStop(0.7, 'rgba(56, 189, 248, 0.08)');
       sunGlow.addColorStop(1, 'rgba(16, 44, 70, 0)');
       ctx.fillStyle = sunGlow;
-      ctx.fillRect(0, 0, LOGICAL_WIDTH, GameState.water.baseY + 40);
+      ctx.fillRect(0, 0, LOGICAL_WIDTH, baseY + 40);
 
       // Soft celestial disc peeking above the distant headland
       ctx.fillStyle = 'rgba(254, 243, 199, 0.85)';
       ctx.beginPath();
       ctx.arc(sunX, sunY - 45, 22, 0, Math.PI * 2);
       ctx.fill();
-
-      // Volumetric diagonal light shafts across the cove
-      ctx.save();
-      for (let i = 0; i < 3; i++) {
-        const bx = 540 + i * 115 + Math.sin(t * 0.25 + i) * 8;
-        const beamGrad = ctx.createLinearGradient(bx + 80, 70, bx - 90, GameState.water.baseY + 30);
-        beamGrad.addColorStop(0, 'rgba(253, 230, 138, 0.09)');
-        beamGrad.addColorStop(1, 'rgba(253, 230, 138, 0)');
-        ctx.fillStyle = beamGrad;
-        ctx.beginPath();
-        ctx.moveTo(bx + 60, 40);
-        ctx.lineTo(bx + 125, 40);
-        ctx.lineTo(bx - 40, GameState.water.baseY + 35);
-        ctx.lineTo(bx - 125, GameState.water.baseY + 35);
-        ctx.closePath();
-        ctx.fill();
-      }
-      ctx.restore();
 
       // Far misty cove cliffs (depth layer 1)
       ctx.fillStyle = '#143047';
@@ -3159,17 +3309,6 @@
       ctx.closePath();
       ctx.fill();
 
-      // Tiny cove beacon light on distant bluff
-      const beaconPulse = 0.65 + 0.35 * Math.sin(t * 2.4);
-      ctx.fillStyle = `rgba(251, 191, 36, ${0.4 * beaconPulse})`;
-      ctx.beginPath();
-      ctx.arc(858, 220, 14, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#fef08a';
-      ctx.beginPath();
-      ctx.arc(858, 220, 3.5, 0, Math.PI * 2);
-      ctx.fill();
-
       // Soft atmospheric cove mist hugging the distant waterline
       const mistGrad = ctx.createLinearGradient(0, 315, 0, 395);
       mistGrad.addColorStop(0, 'rgba(186, 230, 253, 0)');
@@ -3177,21 +3316,6 @@
       ctx.fillStyle = mistGrad;
       ctx.fillRect(0, 315, LOGICAL_WIDTH, 80);
 
-      // Gentle drifting seabirds
-      ctx.strokeStyle = 'rgba(226, 232, 240, 0.45)';
-      ctx.lineWidth = 1.4;
-      for (let i = 0; i < 3; i++) {
-        const bx = ((520 + i * 48 + t * 10) % 720) + 140;
-        const by = 128 + i * 16 + Math.sin(t * 2.2 + i) * 4;
-        ctx.beginPath();
-        ctx.moveTo(bx - 7, by + 2);
-        ctx.quadraticCurveTo(bx - 3, by - 3, bx, by);
-        ctx.quadraticCurveTo(bx + 3, by - 3, bx + 7, by + 2);
-        ctx.stroke();
-      }
-    },
-
-    drawSeabedAndSubmergedRocks(ctx, t) {
       // Shallow sandy-pebble cove floor visible beneath translucent water
       const bedGrad = ctx.createLinearGradient(0, 410, 0, LOGICAL_HEIGHT);
       bedGrad.addColorStop(0, '#134e5e');
@@ -3218,7 +3342,7 @@
       ctx.ellipse(620, 558, 160, 24, 0, 0, Math.PI * 2);
       ctx.fill();
 
-      // Submerged rock formations (layered background boulders beneath water)
+      // Submerged static rock formations
       const formations = [
         { x: 245, y: 518, w: 68, h: 42, c: '#1b3544' },
         { x: 375, y: 535, w: 84, h: 48, c: '#162d3b' },
@@ -3237,7 +3361,6 @@
         ctx.closePath();
         ctx.fill();
 
-        // Top sunlit caustic edge on submerged rock
         ctx.strokeStyle = 'rgba(94, 234, 212, 0.18)';
         ctx.lineWidth = 2;
         ctx.beginPath();
@@ -3245,10 +3368,74 @@
         ctx.lineTo(f.x - f.w * 0.15, f.y - f.h * 0.58);
         ctx.lineTo(f.x + f.w * 0.42, f.y - f.h * 0.34);
         ctx.stroke();
+      }
+    },
 
-        // Swaying underwater kelp ribbons anchored to rock formation
-        ctx.strokeStyle = 'rgba(20, 184, 166, 0.38)';
-        ctx.lineWidth = 3;
+    drawSkyAndBackdrop(ctx, t) {
+      const sprite = typeof ctx.drawImage === 'function'
+        ? this.getOrBuildSprite('skyBackdrop', LOGICAL_WIDTH, LOGICAL_HEIGHT, (o) => this._drawStaticSkyAndSeabed(o))
+        : null;
+      if (sprite) {
+        ctx.drawImage(sprite, 0, 0);
+      } else {
+        this._drawStaticSkyAndSeabed(ctx);
+      }
+
+      // Volumetric diagonal light shafts across the cove (animated)
+      ctx.save();
+      for (let i = 0; i < 3; i++) {
+        const bx = 540 + i * 115 + Math.sin(t * 0.25 + i) * 8;
+        const beamGrad = ctx.createLinearGradient(bx + 80, 70, bx - 90, GameState.water.baseY + 30);
+        beamGrad.addColorStop(0, 'rgba(253, 230, 138, 0.09)');
+        beamGrad.addColorStop(1, 'rgba(253, 230, 138, 0)');
+        ctx.fillStyle = beamGrad;
+        ctx.beginPath();
+        ctx.moveTo(bx + 60, 40);
+        ctx.lineTo(bx + 125, 40);
+        ctx.lineTo(bx - 40, GameState.water.baseY + 35);
+        ctx.lineTo(bx - 125, GameState.water.baseY + 35);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+
+      // Tiny cove beacon light on distant bluff (animated pulse)
+      const beaconPulse = 0.65 + 0.35 * Math.sin(t * 2.4);
+      ctx.fillStyle = `rgba(251, 191, 36, ${0.4 * beaconPulse})`;
+      ctx.beginPath();
+      ctx.arc(858, 220, 14, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#fef08a';
+      ctx.beginPath();
+      ctx.arc(858, 220, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Gentle drifting seabirds
+      ctx.strokeStyle = 'rgba(226, 232, 240, 0.45)';
+      ctx.lineWidth = 1.4;
+      for (let i = 0; i < 3; i++) {
+        const bx = ((520 + i * 48 + t * 10) % 720) + 140;
+        const by = 128 + i * 16 + Math.sin(t * 2.2 + i) * 4;
+        ctx.beginPath();
+        ctx.moveTo(bx - 7, by + 2);
+        ctx.quadraticCurveTo(bx - 3, by - 3, bx, by);
+        ctx.quadraticCurveTo(bx + 3, by - 3, bx + 7, by + 2);
+        ctx.stroke();
+      }
+    },
+
+    drawSeabedAndSubmergedRocks(ctx, t) {
+      // Swaying underwater kelp ribbons anchored to cached rock formations
+      const formations = [
+        { x: 245, y: 518, h: 42 },
+        { x: 375, y: 535, h: 48 },
+        { x: 515, y: 525, h: 44 },
+        { x: 685, y: 536, h: 52 },
+        { x: 825, y: 505, h: 56 },
+      ];
+      ctx.strokeStyle = 'rgba(20, 184, 166, 0.38)';
+      ctx.lineWidth = 3;
+      for (const f of formations) {
         for (let k = -1; k <= 1; k += 2) {
           const kx = f.x + k * 22;
           const ky = f.y - f.h * 0.25;
@@ -3313,8 +3500,8 @@
       ctx.restore();
     },
 
-    drawCoastalBoundaries(ctx, t) {
-      // --- LEFT ROCKY COVE BOUNDARY & TIDEPOOL SHELF ---
+    _drawStaticCoastalCliffs(ctx) {
+      // --- LEFT ROCKY COVE BOUNDARY ---
       const leftCliffGrad = ctx.createLinearGradient(0, 260, 195, 595);
       leftCliffGrad.addColorStop(0, '#3a4959');
       leftCliffGrad.addColorStop(0.55, '#263342');
@@ -3333,7 +3520,6 @@
       ctx.closePath();
       ctx.fill();
 
-      // Rock facet highlights on upper dry rock
       ctx.fillStyle = 'rgba(148, 163, 184, 0.16)';
       ctx.beginPath();
       ctx.moveTo(0, 255);
@@ -3344,7 +3530,6 @@
       ctx.closePath();
       ctx.fill();
 
-      // Wet dark tidal sheen zone along waterline (y: 356..435)
       ctx.fillStyle = 'rgba(8, 22, 34, 0.56)';
       ctx.beginPath();
       ctx.moveTo(0, 365);
@@ -3354,7 +3539,6 @@
       ctx.closePath();
       ctx.fill();
 
-      // Specular wet surface highlights near lapping water
       ctx.strokeStyle = 'rgba(125, 211, 252, 0.35)';
       ctx.lineWidth = 2;
       ctx.beginPath();
@@ -3364,15 +3548,7 @@
       ctx.lineTo(172, 378);
       ctx.stroke();
 
-      // Small Rocky Tidepools carved into the left stepped shelf
-      this.drawTidepool(ctx, 56, 362, 30, 10, t);
-      this.drawTidepool(ctx, 118, 382, 24, 8, t + 1.2);
-
-      // Shoreline moss/seaweed & pebbles on left shelf
-      this.drawShorelineDetails(ctx, 28, 340, t);
-      this.drawShorelineDetails(ctx, 96, 336, t + 0.8);
-
-      // --- RIGHT ROCKY HEADLAND BOUNDARY & SHORELINE ---
+      // --- RIGHT ROCKY HEADLAND BOUNDARY ---
       const rightGrad = ctx.createLinearGradient(835, 345, 960, 600);
       rightGrad.addColorStop(0, '#334152');
       rightGrad.addColorStop(0.55, '#202c3a');
@@ -3389,7 +3565,6 @@
       ctx.closePath();
       ctx.fill();
 
-      // Wet tidal rock sheen on right cove wall
       ctx.fillStyle = 'rgba(8, 22, 34, 0.5)';
       ctx.beginPath();
       ctx.moveTo(960, 372);
@@ -3398,11 +3573,24 @@
       ctx.lineTo(960, 442);
       ctx.closePath();
       ctx.fill();
+    },
 
-      // Small tidepool tucked into right rock shelf
+    drawCoastalBoundaries(ctx, t) {
+      const sprite = typeof ctx.drawImage === 'function'
+        ? this.getOrBuildSprite('coastalCliffs', LOGICAL_WIDTH, LOGICAL_HEIGHT, (o) => this._drawStaticCoastalCliffs(o))
+        : null;
+      if (sprite) {
+        ctx.drawImage(sprite, 0, 0);
+      } else {
+        this._drawStaticCoastalCliffs(ctx);
+      }
+
+      // Small Rocky Tidepools carved into the left & right shelves (animated shimmer)
+      this.drawTidepool(ctx, 56, 362, 30, 10, t);
+      this.drawTidepool(ctx, 118, 382, 24, 8, t + 1.2);
+      this.drawShorelineDetails(ctx, 28, 340, t);
+      this.drawShorelineDetails(ctx, 96, 336, t + 0.8);
       this.drawTidepool(ctx, 912, 392, 26, 8, t + 2.1);
-
-      // Swaying sea grass tufts & barnacle dots on right shore
       this.drawShorelineDetails(ctx, 916, 355, t + 1.5);
     },
 
@@ -3675,46 +3863,23 @@
       }
     },
 
-    drawBarge(ctx) {
-      const b = GameState.barge;
-      const t = GameState.elapsedTime;
-      const vib = GameState.chain.tension > 0.72 ? (GameState.chain.tension - 0.72) * 4.5 : 0;
-      const vxOff = vib ? Math.sin(t * 68) * vib : 0;
-      const vyOff = vib ? Math.cos(t * 54) * vib * 0.6 : 0;
-
-      ctx.save();
-      ctx.translate(b.x + vxOff, b.y + vyOff);
-      ctx.rotate(b.angle);
-
-      const hw = b.width * 0.5;
-      const hh = b.height * 0.5;
-
-      // 1. Deck Structures: Stern Pilothouse Cabin & Exhaust Stack
+    _drawStaticBargeHull(ctx, width, height) {
+      const hw = width * 0.5;
+      const hh = height * 0.5;
       const cabX = hw * 0.34;
       const cabW = 38;
       const cabH = 30;
+
+      // Stern Pilothouse Cabin & Roof
       ctx.fillStyle = '#334155';
       ctx.fillRect(cabX, -hh - cabH, cabW, cabH);
       ctx.strokeStyle = '#64748b';
       ctx.lineWidth = 1.5;
       ctx.strokeRect(cabX, -hh - cabH, cabW, cabH);
-
-      // Cabin roof & warm glowing brass signal lantern
       ctx.fillStyle = '#1e293b';
       ctx.fillRect(cabX - 3, -hh - cabH - 4, cabW + 6, 5);
-      const lGlow = ctx.createRadialGradient(cabX + cabW * 0.5, -hh - cabH - 9, 1, cabX + cabW * 0.5, -hh - cabH - 9, 18);
-      lGlow.addColorStop(0, 'rgba(254, 240, 138, 0.55)');
-      lGlow.addColorStop(1, 'rgba(254, 240, 138, 0)');
-      ctx.fillStyle = lGlow;
-      ctx.beginPath();
-      ctx.arc(cabX + cabW * 0.5, -hh - cabH - 9, 18, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#fef08a';
-      ctx.beginPath();
-      ctx.arc(cabX + cabW * 0.5, -hh - cabH - 9, 3.2, 0, Math.PI * 2);
-      ctx.fill();
 
-      // Warm illuminated cabin porthole windows
+      // Cabin porthole windows
       ctx.fillStyle = '#fde68a';
       ctx.fillRect(cabX + 6, -hh - cabH + 7, 10, 9);
       ctx.fillRect(cabX + 21, -hh - cabH + 7, 10, 9);
@@ -3729,8 +3894,7 @@
       ctx.fillStyle = '#e0a94f';
       ctx.fillRect(cabX + cabW - 11, -hh - cabH - 12, 8, 3);
 
-      // 2. Cargo on Deck: Banded Wooden Crates & Strapped Steel Drums
-      // Crate 1 (forward)
+      // Cargo on Deck: Crates, straps & steel drum
       ctx.fillStyle = '#8b5e3c';
       ctx.fillRect(-hw * 0.62, -hh - 20, 40, 20);
       ctx.strokeStyle = '#4a321f';
@@ -3741,7 +3905,6 @@
       ctx.lineTo(-hw * 0.62 + 40, -hh);
       ctx.stroke();
 
-      // Crate 2 (midship heavy freight)
       ctx.fillStyle = '#a47148';
       ctx.fillRect(-hw * 0.62 + 44, -hh - 26, 44, 26);
       ctx.strokeRect(-hw * 0.62 + 44, -hh - 26, 44, 26);
@@ -3750,7 +3913,6 @@
       ctx.lineTo(-hw * 0.62 + 88, -hh - 26);
       ctx.stroke();
 
-      // Iron cargo strapping & lashing lines
       ctx.strokeStyle = '#cbd5e1';
       ctx.lineWidth = 1.3;
       ctx.beginPath();
@@ -3759,13 +3921,12 @@
       ctx.lineTo(-hw * 0.62 + 42, -hh);
       ctx.stroke();
 
-      // Small steel cargo barrel beside crates
       ctx.fillStyle = '#475569';
       ctx.fillRect(-hw * 0.62 + 92, -hh - 15, 11, 15);
       ctx.strokeStyle = '#94a3b8';
       ctx.strokeRect(-hw * 0.62 + 92, -hh - 15, 11, 15);
 
-      // 3. Deck Safety Railings & Wooden Deck Planking
+      // Deck Safety Railings
       ctx.strokeStyle = 'rgba(148, 163, 184, 0.55)';
       ctx.lineWidth = 1.2;
       ctx.beginPath();
@@ -3777,7 +3938,7 @@
       }
       ctx.stroke();
 
-      // 4. Heavy Steel Hull & Wooden Rub-Strake Deck Surface
+      // Heavy Steel Hull & Wooden Rub-Strake
       const hullGrad = ctx.createLinearGradient(0, -hh, 0, hh);
       hullGrad.addColorStop(0, '#475569');
       hullGrad.addColorStop(0.55, '#334155');
@@ -3794,15 +3955,11 @@
       ctx.lineWidth = 2;
       ctx.stroke();
 
-      // Wooden timber deck cap & rub-strake
       ctx.fillStyle = '#785032';
-      ctx.fillRect(-hw + 2, -hh, b.width - 4, 6);
-
-      // Brass/rust waterline trim stripe
+      ctx.fillRect(-hw + 2, -hh, width - 4, 6);
       ctx.fillStyle = '#c97f22';
-      ctx.fillRect(-hw + 12, 2, b.width - 24, 6);
+      ctx.fillRect(-hw + 12, 2, width - 24, 6);
 
-      // Hull plate rivets along upper strake
       ctx.fillStyle = '#cbd5e1';
       for (let rvx = -hw + 18; rvx <= hw - 18; rvx += 22) {
         ctx.beginPath();
@@ -3810,7 +3967,7 @@
         ctx.fill();
       }
 
-      // 5. Attachment Points: Bow Mooring Bollard + Tow Shackle Ring & Stern Bitt
+      // Bow Bollard + Tow Shackle Ring & Stern Bitt
       ctx.fillStyle = '#334155';
       ctx.fillRect(-hw * 0.92 - 4, -hh - 6, 8, 6);
       ctx.fillStyle = '#e0a94f';
@@ -3820,10 +3977,54 @@
       ctx.strokeStyle = '#fef08a';
       ctx.lineWidth = 1.4;
       ctx.stroke();
-
-      // Stern mooring bitt
       ctx.fillStyle = '#e0a94f';
       ctx.fillRect(hw * 0.84, -hh - 6, 6, 6);
+    },
+
+    drawBarge(ctx) {
+      const b = GameState.barge;
+      const t = GameState.elapsedTime;
+      const vib = GameState.chain.tension > 0.72 ? (GameState.chain.tension - 0.72) * 4.5 : 0;
+      const vxOff = vib ? Math.sin(t * 68) * vib : 0;
+      const vyOff = vib ? Math.cos(t * 54) * vib * 0.6 : 0;
+
+      ctx.save();
+      ctx.translate(b.x + vxOff, b.y + vyOff);
+      ctx.rotate(b.angle);
+
+      const hw = b.width * 0.5;
+      const hh = b.height * 0.5;
+      const cabX = hw * 0.34;
+      const cabW = 38;
+      const cabH = 30;
+
+      const spriteKey = `barge_${b.width}x${b.height}`;
+      const sprite = typeof ctx.drawImage === 'function'
+        ? this.getOrBuildSprite(spriteKey, 240, 150, (o) => {
+            o.save();
+            o.translate(120, 88);
+            this._drawStaticBargeHull(o, b.width, b.height);
+            o.restore();
+          })
+        : null;
+      if (sprite) {
+        ctx.drawImage(sprite, -120, -88);
+      } else {
+        this._drawStaticBargeHull(ctx, b.width, b.height);
+      }
+
+      // Live animated stern signal lantern glow
+      const lGlow = ctx.createRadialGradient(cabX + cabW * 0.5, -hh - cabH - 9, 1, cabX + cabW * 0.5, -hh - cabH - 9, 18);
+      lGlow.addColorStop(0, 'rgba(254, 240, 138, 0.55)');
+      lGlow.addColorStop(1, 'rgba(254, 240, 138, 0)');
+      ctx.fillStyle = lGlow;
+      ctx.beginPath();
+      ctx.arc(cabX + cabW * 0.5, -hh - cabH - 9, 18, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#fef08a';
+      ctx.beginPath();
+      ctx.arc(cabX + cabW * 0.5, -hh - cabH - 9, 3.2, 0, Math.PI * 2);
+      ctx.fill();
 
       // Hull waterline foam curls when underway
       if (Math.abs(b.vx) > 12) {
@@ -4592,18 +4793,7 @@
       }
     },
 
-    drawAtmosphericOverlay(ctx, t = 0) {
-      // Drifting cove sea-mist ribbons near horizon & pier
-      ctx.save();
-      for (let i = 0; i < 3; i++) {
-        const mx = ((t * (12 + i * 5) + i * 280) % (LOGICAL_WIDTH + 220)) - 110;
-        const my = 328 + i * 24;
-        ctx.fillStyle = 'rgba(186, 230, 253, 0.055)';
-        ctx.beginPath();
-        ctx.ellipse(mx, my, 125, 16, 0, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.restore();
+    _drawStaticVignetteOverlay(ctx) {
       // Foreground dark coastal rock silhouettes at bottom corners for framing depth
       ctx.fillStyle = '#09121c';
       ctx.beginPath();
@@ -4635,6 +4825,29 @@
       vig.addColorStop(1, 'rgba(4, 9, 16, 0.34)');
       ctx.fillStyle = vig;
       ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+    },
+
+    drawAtmosphericOverlay(ctx, t = 0) {
+      // Drifting cove sea-mist ribbons near horizon & pier
+      ctx.save();
+      for (let i = 0; i < 3; i++) {
+        const mx = ((t * (12 + i * 5) + i * 280) % (LOGICAL_WIDTH + 220)) - 110;
+        const my = 328 + i * 24;
+        ctx.fillStyle = 'rgba(186, 230, 253, 0.055)';
+        ctx.beginPath();
+        ctx.ellipse(mx, my, 125, 16, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+
+      const sprite = typeof ctx.drawImage === 'function'
+        ? this.getOrBuildSprite('vignetteOverlay', LOGICAL_WIDTH, LOGICAL_HEIGHT, (o) => this._drawStaticVignetteOverlay(o))
+        : null;
+      if (sprite) {
+        ctx.drawImage(sprite, 0, 0);
+      } else {
+        this._drawStaticVignetteOverlay(ctx);
+      }
     },
 
     drawCanvasHUD(ctx) {
@@ -5159,9 +5372,13 @@
       this.canvas.addEventListener('pointerdown', (e) => {
         if (!this.active) return;
         const rect = this.canvas.getBoundingClientRect();
-        const x = e.clientX - rect.left;
-        const y = e.clientY - rect.top;
-        this.ripples.push({ x, y, r: 6, life: 0, maxLife: 1.1 });
+        const rp = ParticlePool.acquire('menuRipple', this.ripples, 24);
+        rp.x = e.clientX - rect.left;
+        rp.y = e.clientY - rect.top;
+        rp.r = 6;
+        rp.life = 0;
+        rp.maxLife = 1.1;
+        this.ripples.push(rp);
         SoundSystem.splash();
       });
     },
@@ -5188,7 +5405,7 @@
         const rp = this.ripples[i];
         rp.life += dt;
         rp.r += 72 * dt;
-        if (rp.life >= rp.maxLife) this.ripples.splice(i, 1);
+        if (rp.life >= rp.maxLife) ParticlePool.releaseAt('menuRipple', this.ripples, i);
       }
     },
 
@@ -5469,6 +5686,8 @@
     },
 
     returnToMenu() {
+      SoundSystem.clearPending();
+      InputSystem.resetInput();
       this.elOverlay.classList.add('hidden');
       GameState.status = 'title';
       this.renderLevelSelector();
@@ -5478,6 +5697,8 @@
     },
 
     launchSelectedLevel() {
+      SoundSystem.clearPending();
+      InputSystem.resetInput();
       SoundSystem.ensureContext();
       SoundSystem.brakeToggle(false);
       if (!LevelSystem.isUnlocked(GameState.selectedLevelIndex)) {
@@ -5489,6 +5710,7 @@
       this.elGameWrapper.classList.remove('view-hidden');
       MenuOceanSystem.setActive(false);
       GameState.status = 'playing';
+      this.accumulator = 0;
       this.syncHUD();
     },
 
@@ -5498,17 +5720,23 @@
     },
 
     restartLevel() {
+      SoundSystem.clearPending();
+      InputSystem.resetInput();
       LevelSystem.loadLevel(GameState.levelIndex);
       GameState.status = 'playing';
+      this.accumulator = 0;
       this.elOverlay.classList.add('hidden');
       this.syncHUD();
     },
 
     nextLevel() {
+      SoundSystem.clearPending();
+      InputSystem.resetInput();
       if (GameState.levelIndex + 1 < LevelSystem.levels.length) {
         GameState.selectedLevelIndex = GameState.levelIndex + 1;
         LevelSystem.loadLevel(GameState.levelIndex + 1);
         GameState.status = 'playing';
+        this.accumulator = 0;
         this.elOverlay.classList.add('hidden');
       } else {
         this.startGame();
@@ -5518,6 +5746,7 @@
 
     togglePause() {
       if (GameState.status === 'playing') {
+        InputSystem.resetInput();
         GameState.status = 'paused';
         this.showOverlay(
           'SHIFT PAUSED',
@@ -5561,6 +5790,7 @@
     },
 
     triggerLevelClear() {
+      InputSystem.resetInput();
       const hullBonus = GameState.barge.hullIntegrity * 3;
       const timeBonus = Math.max(0, Math.round(180 - GameState.levelTime * 3));
       GameState.score += 250 + hullBonus + timeBonus;
@@ -5594,6 +5824,7 @@
     },
 
     triggerGameOver() {
+      InputSystem.resetInput();
       GameState.status = 'game_over';
       SoundSystem.gameOver();
       this.showOverlay(
@@ -5652,11 +5883,17 @@
       }
     },
 
+    _pulseTimers: Object.create(null),
+
     pulseControl(id) {
       const btn = document.getElementById(id);
       if (!btn) return;
+      if (this._pulseTimers[id]) clearTimeout(this._pulseTimers[id]);
       btn.classList.add('active');
-      setTimeout(() => btn.classList.remove('active'), 160);
+      this._pulseTimers[id] = setTimeout(() => {
+        btn.classList.remove('active');
+        delete this._pulseTimers[id];
+      }, 160);
     },
 
     syncHUD() {
@@ -5717,43 +5954,55 @@
       }
     },
 
+    FIXED_DT: 1 / 60,
+    accumulator: 0,
+
+    stepSimulation(dt) {
+      GameState.levelTime += dt;
+      WaterSystem.update(dt, GameState.elapsedTime);
+      CapstanSystem.update(dt);
+      ChainSystem.update(dt);
+      BargeSystem.update(dt, GameState.elapsedTime);
+      PressureSystem.update(dt);
+      PhysicsSystem.update(dt, GameState.elapsedTime);
+      FxSystem.update(dt);
+      TutorialSystem.update(dt);
+      LevelSystem.updateObjectives();
+
+      if (GameState.status === 'playing' && LevelSystem.checkCompletion()) {
+        this.triggerLevelClear();
+      } else if (GameState.status === 'playing') {
+        const failure = LevelSystem.checkFailure();
+        if (failure) {
+          GameState.failReason = failure;
+          this.triggerGameOver();
+        }
+      }
+    },
+
     loop(now) {
-      const dt = Math.min(0.033, (now - this.lastTime) / 1000);
+      const rawDt = Math.max(0, Math.min(0.05, (now - this.lastTime) / 1000));
       this.lastTime = now;
-      GameState.elapsedTime += dt;
-      SoundSystem.updateAmbience(dt);
+      GameState.elapsedTime += rawDt;
+      SoundSystem.updateAmbience(rawDt);
 
       if (GameState.status === 'title') {
-        MenuOceanSystem.update(dt);
+        MenuOceanSystem.update(rawDt);
         MenuOceanSystem.render(GameState.elapsedTime);
       } else if (GameState.status === 'playing') {
-        GameState.levelTime += dt;
-        WaterSystem.update(dt, GameState.elapsedTime);
-        CapstanSystem.update(dt);
-        ChainSystem.update(dt);
-        BargeSystem.update(dt, GameState.elapsedTime);
-        PressureSystem.update(dt);
-        PhysicsSystem.update(dt, GameState.elapsedTime);
-        FxSystem.update(dt);
-        TutorialSystem.update(dt);
-        LevelSystem.updateObjectives();
-
-        if (GameState.status === 'playing' && LevelSystem.checkCompletion()) {
-          this.triggerLevelClear();
-        } else if (GameState.status === 'playing') {
-          const failure = LevelSystem.checkFailure();
-          if (failure) {
-            GameState.failReason = failure;
-            this.triggerGameOver();
-          }
+        this.accumulator = Math.min(this.accumulator + rawDt, this.FIXED_DT * 4);
+        while (this.accumulator + 1e-7 >= this.FIXED_DT && GameState.status === 'playing') {
+          this.stepSimulation(this.FIXED_DT);
+          this.accumulator = Math.max(0, this.accumulator - this.FIXED_DT);
         }
         this.syncHUD();
         Renderer.render(this.ctx);
       } else {
-        // Keep ambient harbor waves gently moving behind pause/end overlays
-        WaterSystem.update(dt, GameState.elapsedTime);
-        ChainSystem.update(dt);
-        FxSystem.update(dt);
+        // Keep ambient harbor waves gently moving behind pause/end overlays at capped fixed steps
+        const ambientDt = Math.min(rawDt, 0.033);
+        WaterSystem.update(ambientDt, GameState.elapsedTime);
+        ChainSystem.update(ambientDt);
+        FxSystem.update(ambientDt);
         Renderer.render(this.ctx);
       }
 
@@ -5764,6 +6013,7 @@
   // Expose modular systems cleanly on window for debugging & future phase extensions
   window.HalyconCapston = {
     GameState,
+    ParticlePool,
     SoundSystem,
     LevelSystem,
     TutorialSystem,
