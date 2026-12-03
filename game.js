@@ -52,8 +52,19 @@
       shiftFreq: 0.28,
       currentVector: { x: 14, y: 0, magnitude: 14, dir: 1 },
       flowParticles: [],
+      eddies: [],
       ripples: [],
       splashes: [],
+    },
+
+    collisions: {
+      inDockingZone: false,
+      inEddy: false,
+      eddyStrength: 0,
+      rockContact: false,
+      capstanContacts: 0,
+      chainSnags: 0,
+      lastContactType: '',
     },
 
     capstan: {
@@ -455,6 +466,10 @@
         });
       }
       w.ripples = [];
+      w.eddies = [
+        { x: 286, y: w.baseY + 14, radius: 42, strength: 16, dir: 1 },
+        { x: 548, y: w.baseY + 16, radius: 46, strength: 20, dir: -1 },
+      ];
       w.currentVector = { x: w.currentSpeed, y: 0, magnitude: Math.abs(w.currentSpeed), dir: w.currentSpeed >= 0 ? 1 : -1 };
     },
 
@@ -991,6 +1006,46 @@
       return snagged;
     },
 
+    collideSegmentWithEnvironment(a, b, pinStart, pinEnd) {
+      let snagged = false;
+      for (const obs of GameState.obstacles) {
+        if (obs.type === 'buoy' || obs.type === 'reef') {
+          const hit = PhysicsSystem.segmentVsCircle(a, b, { x: obs.x, y: obs.y, r: obs.radius + 3 });
+          if (hit.hit) {
+            const wA = pinStart ? 0 : (1 - hit.t);
+            const wB = pinEnd ? 0 : hit.t;
+            const norm = (wA + wB) || 1;
+            a.x += hit.nx * hit.overlap * (wA / norm);
+            a.y += hit.ny * hit.overlap * (wA / norm);
+            b.x += hit.nx * hit.overlap * (wB / norm);
+            b.y += hit.ny * hit.overlap * (wB / norm);
+            snagged = true;
+          }
+        } else if (obs.type === 'gate') {
+          const gateBottom = obs.y + obs.height - (obs.gateLift || 0);
+          const gateRect = {
+            x: obs.x - obs.width * 0.5 - 2,
+            y: obs.y - obs.height,
+            w: obs.width + 4,
+            h: gateBottom - (obs.y - obs.height),
+          };
+          const hit = PhysicsSystem.segmentVsRect(a, b, gateRect);
+          if (hit.hit) {
+            if (!pinStart) {
+              a.x += hit.nx * hit.overlap * 0.5;
+              a.y += hit.ny * hit.overlap * 0.5;
+            }
+            if (!pinEnd) {
+              b.x += hit.nx * hit.overlap * 0.5;
+              b.y += hit.ny * hit.overlap * 0.5;
+            }
+            snagged = true;
+          }
+        }
+      }
+      return snagged;
+    },
+
     update(dt) {
       const ch = GameState.chain;
       const p0 = this.getCapstanAttach();
@@ -1058,16 +1113,28 @@
           }
         }
 
-        // Collide intermediate links on final passes
+        // Segment-based collision passes for chain links (prevents tunneling)
         if (iter >= iterations - 3) {
           for (let i = 1; i < count; i++) {
             if (this.collideLinkWithEnvironment(ch.links[i]) && iter === iterations - 1) {
               snags += 1;
             }
           }
+          for (let i = 0; i < count; i++) {
+            const segSnag = this.collideSegmentWithEnvironment(
+              ch.links[i],
+              ch.links[i + 1],
+              i === 0,
+              i + 1 === count
+            );
+            if (segSnag && iter === iterations - 1) {
+              snags += 1;
+            }
+          }
         }
       }
       ch.snagCount = snags;
+      GameState.collisions.chainSnags = snags;
 
       // Compute actual path length along deformed chain (captures snagging tension too!)
       let pathLen = 0;
@@ -1250,10 +1317,15 @@
         WaterSystem.disturb(b.x - b.width * 0.42, b.vx * 0.18 * dt, 24);
       }
 
-      // Check berth zone dwell time
+      // Check berth zone dwell time via PhysicsSystem rectangular collision
+      const dockHit = PhysicsSystem.rectVsRect(
+        PhysicsSystem.getBargeRect(b),
+        PhysicsSystem.getDockingZoneRect(b)
+      );
+      GameState.collisions.inDockingZone =
+        dockHit.hit && b.x >= b.berthMinX && b.x <= b.berthMaxX;
       const inBerth =
-        b.x >= b.berthMinX &&
-        b.x <= b.berthMaxX &&
+        GameState.collisions.inDockingZone &&
         Math.abs(b.vx) < 28 &&
         !ch.snapped;
 
@@ -1405,7 +1477,7 @@
   };
 
   // =========================================================================
-  // 9. Physics & Collision Detection System
+  // 9. Physics & Comprehensive Custom Collision Detection System
   // =========================================================================
   const PhysicsSystem = {
     triggerShake(dur, mag) {
@@ -1413,37 +1485,294 @@
       GameState.camera.shakeMag = mag;
     },
 
+    // --- Custom Collision Primitives ---
+    rectVsRect(a, b) {
+      const aCx = a.x + a.w * 0.5;
+      const aCy = a.y + a.h * 0.5;
+      const bCx = b.x + b.w * 0.5;
+      const bCy = b.y + b.h * 0.5;
+      const dx = aCx - bCx;
+      const dy = aCy - bCy;
+      const ox = (a.w + b.w) * 0.5 - Math.abs(dx);
+      const oy = (a.h + b.h) * 0.5 - Math.abs(dy);
+      if (ox <= 0 || oy <= 0) return { hit: false, overlapX: 0, overlapY: 0, nx: 0, ny: 0, mtvX: 0, mtvY: 0 };
+      if (ox < oy) {
+        const nx = dx >= 0 ? 1 : -1;
+        return { hit: true, overlapX: ox, overlapY: oy, nx, ny: 0, mtvX: nx * ox, mtvY: 0 };
+      }
+      const ny = dy >= 0 ? 1 : -1;
+      return { hit: true, overlapX: ox, overlapY: oy, nx: 0, ny, mtvX: 0, mtvY: ny * oy };
+    },
+
+    circleVsCircle(c1, c2) {
+      const dx = c1.x - c2.x;
+      const dy = c1.y - c2.y;
+      const rSum = c1.r + c2.r;
+      const dSq = dx * dx + dy * dy;
+      if (dSq >= rSum * rSum) return { hit: false, overlap: 0, nx: 0, ny: 0 };
+      const d = Math.sqrt(dSq) || 0.0001;
+      return { hit: true, overlap: rSum - d, nx: dx / d, ny: dy / d };
+    },
+
+    circleVsRect(c, rect) {
+      const closestX = clamp(c.x, rect.x, rect.x + rect.w);
+      const closestY = clamp(c.y, rect.y, rect.y + rect.h);
+      const dx = c.x - closestX;
+      const dy = c.y - closestY;
+      const dSq = dx * dx + dy * dy;
+      if (dSq >= c.r * c.r) return { hit: false, overlap: 0, nx: 0, ny: 0, closestX, closestY };
+      const d = Math.sqrt(dSq) || 0.0001;
+      return { hit: true, overlap: c.r - d, nx: dx / d, ny: dy / d, closestX, closestY };
+    },
+
+    closestPointOnSegment(ax, ay, bx, by, px, py) {
+      const abx = bx - ax;
+      const aby = by - ay;
+      const lenSq = abx * abx + aby * aby;
+      if (lenSq < 1e-6) return { x: ax, y: ay, t: 0 };
+      const t = clamp(((px - ax) * abx + (py - ay) * aby) / lenSq, 0, 1);
+      return { x: ax + abx * t, y: ay + aby * t, t };
+    },
+
+    segmentVsCircle(a, b, circle) {
+      const cp = this.closestPointOnSegment(a.x, a.y, b.x, b.y, circle.x, circle.y);
+      const dx = cp.x - circle.x;
+      const dy = cp.y - circle.y;
+      const dSq = dx * dx + dy * dy;
+      if (dSq >= circle.r * circle.r) return { hit: false, overlap: 0, nx: 0, ny: 0, t: cp.t };
+      const d = Math.sqrt(dSq) || 0.0001;
+      return { hit: true, overlap: circle.r - d, nx: dx / d, ny: dy / d, t: cp.t };
+    },
+
+    segmentVsRect(a, b, rect) {
+      // Sample midpoint and endpoints for segment-vs-AABB resolution
+      let deepest = { hit: false, overlap: 0, nx: 0, ny: 0 };
+      for (const u of [0, 0.25, 0.5, 0.75, 1]) {
+        const px = lerp(a.x, b.x, u);
+        const py = lerp(a.y, b.y, u);
+        if (px >= rect.x && px <= rect.x + rect.w && py >= rect.y && py <= rect.y + rect.h) {
+          const dLeft = px - rect.x;
+          const dRight = rect.x + rect.w - px;
+          const dTop = py - rect.y;
+          const dBot = rect.y + rect.h - py;
+          const minD = Math.min(dLeft, dRight, dTop, dBot);
+          if (minD > deepest.overlap) {
+            let nx = 0;
+            let ny = 0;
+            if (minD === dLeft) nx = -1;
+            else if (minD === dRight) nx = 1;
+            else if (minD === dTop) ny = -1;
+            else ny = 1;
+            deepest = { hit: true, overlap: minD, nx, ny };
+          }
+        }
+      }
+      return deepest;
+    },
+
+    polygonVsPolygon(polyA, polyB) {
+      // Separating Axis Theorem (SAT) for convex 2D polygons
+      let minOverlap = Infinity;
+      let bestAxis = { x: 0, y: 0 };
+
+      const testAxes = (poly) => {
+        for (let i = 0; i < poly.length; i++) {
+          const p1 = poly[i];
+          const p2 = poly[(i + 1) % poly.length];
+          const ex = p2.x - p1.x;
+          const ey = p2.y - p1.y;
+          const len = Math.hypot(ex, ey) || 1;
+          const ax = -ey / len;
+          const ay = ex / len;
+
+          let minA = Infinity;
+          let maxA = -Infinity;
+          for (const v of polyA) {
+            const proj = v.x * ax + v.y * ay;
+            if (proj < minA) minA = proj;
+            if (proj > maxA) maxA = proj;
+          }
+
+          let minB = Infinity;
+          let maxB = -Infinity;
+          for (const v of polyB) {
+            const proj = v.x * ax + v.y * ay;
+            if (proj < minB) minB = proj;
+            if (proj > maxB) maxB = proj;
+          }
+
+          const overlap = Math.min(maxA, maxB) - Math.max(minA, minB);
+          if (overlap <= 0) return false;
+          if (overlap < minOverlap) {
+            minOverlap = overlap;
+            bestAxis = { x: ax, y: ay };
+          }
+        }
+        return true;
+      };
+
+      if (!testAxes(polyA) || !testAxes(polyB)) {
+        return { hit: false, overlap: 0, nx: 0, ny: 0, mtvX: 0, mtvY: 0 };
+      }
+
+      // Orient normal from polyB toward polyA
+      const cA = polyA.reduce((acc, p) => ({ x: acc.x + p.x / polyA.length, y: acc.y + p.y / polyA.length }), { x: 0, y: 0 });
+      const cB = polyB.reduce((acc, p) => ({ x: acc.x + p.x / polyB.length, y: acc.y + p.y / polyB.length }), { x: 0, y: 0 });
+      if ((cA.x - cB.x) * bestAxis.x + (cA.y - cB.y) * bestAxis.y < 0) {
+        bestAxis.x = -bestAxis.x;
+        bestAxis.y = -bestAxis.y;
+      }
+
+      return {
+        hit: true,
+        overlap: minOverlap,
+        nx: bestAxis.x,
+        ny: bestAxis.y,
+        mtvX: bestAxis.x * minOverlap,
+        mtvY: bestAxis.y * minOverlap,
+      };
+    },
+
+    // --- Shape Helpers ---
+    getBargeRect(b) {
+      const hw = b.width * 0.46;
+      const hh = b.height * 0.44;
+      return { x: b.x - hw, y: b.y - hh, w: hw * 2, h: hh * 2 };
+    },
+
+    getBargePolygon(b) {
+      const hw = b.width * 0.48;
+      const hh = b.height * 0.45;
+      const cos = Math.cos(b.angle);
+      const sin = Math.sin(b.angle);
+      const local = [
+        { x: -hw, y: -hh },
+        { x: hw, y: -hh },
+        { x: hw - 14, y: hh },
+        { x: -hw + 16, y: hh },
+      ];
+      return local.map((p) => ({
+        x: b.x + p.x * cos - p.y * sin,
+        y: b.y + p.x * sin + p.y * cos,
+      }));
+    },
+
+    getDockingZoneRect(b) {
+      return {
+        x: b.berthMinX - 48,
+        y: 290,
+        w: (b.berthMaxX - b.berthMinX) + 96,
+        h: 120,
+      };
+    },
+
+    getRockyBoundaryPolygons() {
+      return [
+        // Left rocky coastal boundary shelf
+        [
+          { x: 0, y: 332 },
+          { x: 165, y: 332 },
+          { x: 165, y: 600 },
+          { x: 0, y: 600 },
+        ],
+        // Right rocky cove headland boundary
+        [
+          { x: 880, y: 360 },
+          { x: 960, y: 338 },
+          { x: 960, y: 600 },
+          { x: 874, y: 600 },
+        ],
+      ];
+    },
+
     update(dt, time) {
       const b = GameState.barge;
+      const cols = GameState.collisions;
+      cols.rockContact = false;
+      cols.inEddy = false;
+      cols.eddyStrength = 0;
+
+      // 1. Barge vs. Designated Docking Zone (Rectangular collision)
+      const bargeRect = this.getBargeRect(b);
+      const berthRect = this.getDockingZoneRect(b);
+      const dockOverlap = this.rectVsRect(bargeRect, berthRect);
+      cols.inDockingZone =
+        dockOverlap.hit &&
+        b.x >= b.berthMinX &&
+        b.x <= b.berthMaxX;
+
+      // 2. Barge Hull Polygon vs. Rocky Coastal Boundaries (SAT Polygon collision + separation)
+      const bargePoly = this.getBargePolygon(b);
+      const rockPolys = this.getRockyBoundaryPolygons();
+      for (let rIdx = 0; rIdx < rockPolys.length; rIdx++) {
+        const sat = this.polygonVsPolygon(bargePoly, rockPolys[rIdx]);
+        if (sat.hit) {
+          cols.rockContact = true;
+          cols.lastContactType = rIdx === 0 ? 'pier_rock' : 'headland_rock';
+          b.x += sat.mtvX;
+          b.y += sat.mtvY * 0.4;
+          const vn = b.vx * sat.nx + b.vy * sat.ny;
+          if (vn < 0) {
+            if (rIdx === 0 && b.vx < -48) {
+              const impact = Math.abs(b.vx);
+              b.hullIntegrity = Math.max(0, b.hullIntegrity - Math.round(impact * 0.25));
+              SoundSystem.collision();
+              this.triggerShake(0.22, 6);
+              WaterSystem.disturb(b.x - b.width * 0.45, 80, 40);
+            } else if (rIdx === 1 && b.vx > 24) {
+              SoundSystem.splash();
+              WaterSystem.disturb(872, 65, 34);
+            }
+            b.vx -= (1.35 * vn) * sat.nx;
+          }
+        }
+      }
+
+      // Hard safety channel clamps for stable physics
       const dockEdgeX = 165;
-
-      // Dock wall collision (prevent barge from slamming through left pier)
-      const bowX = b.x - b.width * 0.5;
-      if (bowX < dockEdgeX) {
+      if (b.x - b.width * 0.5 < dockEdgeX) {
         b.x = dockEdgeX + b.width * 0.5;
-        if (b.vx < -48) {
-          const impact = Math.abs(b.vx);
-          b.hullIntegrity = Math.max(0, b.hullIntegrity - Math.round(impact * 0.25));
-          SoundSystem.collision();
-          this.triggerShake(0.22, 6);
-          WaterSystem.disturb(bowX + 10, 80, 40);
-        }
-        b.vx = Math.abs(b.vx) * 0.35;
+        if (b.vx < 0) b.vx = Math.abs(b.vx) * 0.35;
       }
-
-      // Out-of-channel right boundary clamp (keeps barge inside playable cove environment)
       const rightChannelBound = 880;
-      const sternX = b.x + b.width * 0.5;
-      if (sternX > rightChannelBound) {
+      if (b.x + b.width * 0.5 > rightChannelBound) {
         b.x = rightChannelBound - b.width * 0.5;
-        if (b.vx > 24) {
-          SoundSystem.splash();
-          WaterSystem.disturb(rightChannelBound - 12, 65, 34);
-        }
-        b.vx = -Math.abs(b.vx) * 0.3;
+        if (b.vx > 0) b.vx = -Math.abs(b.vx) * 0.3;
       }
 
-      // Update & test obstacles
+      // 3. Barge vs. Tidepool Eddies (Circular vs. Rectangular interaction)
+      const updatedRect = this.getBargeRect(b);
+      for (const eddy of GameState.water.eddies) {
+        const eddyHit = this.circleVsRect({ x: eddy.x, y: eddy.y, r: eddy.radius }, updatedRect);
+        if (eddyHit.hit) {
+          cols.inEddy = true;
+          cols.eddyStrength = eddy.strength;
+          cols.lastContactType = 'tidepool_eddy';
+          b.angularVel += eddy.dir * 0.28 * dt;
+          b.vx += eddy.dir * eddy.strength * 0.55 * dt;
+          b.vy += Math.sin(time * 5 + eddy.x) * 14 * dt;
+          if (Math.random() < 0.08) {
+            WaterSystem.spawnRipple(eddy.x + (Math.random() - 0.5) * 20, eddy.y - 6, 22);
+          }
+        }
+      }
+
+      // 4. Capstan Node vs. Capstan Node Clearance Check (Circular collision)
+      let capTouches = 0;
+      for (let i = 0; i < GameState.capstans.length; i++) {
+        for (let j = i + 1; j < GameState.capstans.length; j++) {
+          const cA = GameState.capstans[i];
+          const cB = GameState.capstans[j];
+          const cHit = this.circleVsCircle(
+            { x: cA.x, y: cA.y, r: cA.radius },
+            { x: cB.x, y: cB.y, r: cB.radius }
+          );
+          if (cHit.hit) capTouches++;
+        }
+      }
+      cols.capstanContacts = capTouches;
+
+      // 5. Environmental Obstacles (Buoys, Reefs, Cycling Lock Gates)
       const bargeHalfW = b.width * 0.46;
       const bargeHalfH = b.height * 0.44;
 
@@ -1457,21 +1786,21 @@
         } else if (obs.type === 'reef') {
           this.resolveCircleVsBarge(obs, b, bargeHalfW, bargeHalfH, 18, 20);
         } else if (obs.type === 'gate') {
-          // Oscillating vertical lock gate
+          // Oscillating vertical lock gate (Rectangular collision)
           const cycle = (Math.sin((time / obs.period) * Math.PI * 2 + obs.phase) + 1) * 0.5;
-          obs.gateLift = cycle * 95; // 0 = closed (down), 95 = lifted open
+          obs.gateLift = cycle * 95;
           const gateBottom = obs.y + obs.height - obs.gateLift;
-          const gateLeft = obs.x - obs.width * 0.5;
-          const gateRight = obs.x + obs.width * 0.5;
-
-          const bLeft = b.x - bargeHalfW;
-          const bRight = b.x + bargeHalfW;
-          const bTop = b.y - bargeHalfH;
-
-          if (bRight > gateLeft && bLeft < gateRight && bTop < gateBottom) {
-            // Push barge back out of closed gate
-            if (b.x < obs.x) b.x = gateLeft - bargeHalfW;
-            else b.x = gateRight + bargeHalfW;
+          const gateRect = {
+            x: obs.x - obs.width * 0.5,
+            y: obs.y - obs.gateLift,
+            w: obs.width,
+            h: obs.height,
+          };
+          const gateHit = this.rectVsRect(this.getBargeRect(b), gateRect);
+          if (gateHit.hit && (b.y - bargeHalfH) < gateBottom) {
+            cols.lastContactType = 'lock_gate';
+            b.x += gateHit.mtvX;
+            b.y += gateHit.mtvY * 0.2;
 
             if (obs.hitCooldown <= 0) {
               obs.hitCooldown = 0.65;
@@ -1493,20 +1822,14 @@
     },
 
     resolveCircleVsBarge(obs, b, halfW, halfH, hullDmg, pressureSpike) {
-      const closestX = clamp(obs.x, b.x - halfW, b.x + halfW);
-      const closestY = clamp(obs.y, b.y - halfH, b.y + halfH);
-      const dx = closestX - obs.x;
-      const dy = closestY - obs.y;
-      const distSq = dx * dx + dy * dy;
+      const rect = { x: b.x - halfW, y: b.y - halfH, w: halfW * 2, h: halfH * 2 };
+      const hit = this.circleVsRect({ x: obs.x, y: obs.y, r: obs.radius }, rect);
 
-      if (distSq < obs.radius * obs.radius) {
-        const dist = Math.sqrt(distSq) || 0.001;
-        const overlap = obs.radius - dist;
-        const nx = dx / dist;
-        const ny = dy / dist;
-
-        b.x += nx * overlap;
-        b.y += ny * overlap * 0.5;
+      if (hit.hit) {
+        GameState.collisions.lastContactType = obs.type;
+        // Separate barge outward along collision normal
+        b.x -= hit.nx * hit.overlap;
+        b.y -= hit.ny * hit.overlap * 0.5;
 
         if (obs.hitCooldown <= 0) {
           obs.hitCooldown = 0.75;
@@ -1515,7 +1838,7 @@
           SoundSystem.collision();
           this.triggerShake(0.2, 5);
           WaterSystem.disturb(obs.x, 75, 34);
-          b.vx = -b.vx * 0.4 + nx * 42;
+          b.vx = -b.vx * 0.4 - hit.nx * 42;
         }
       }
     },
@@ -2726,6 +3049,26 @@
         }
         ctx.stroke();
         ctx.restore();
+      }
+
+      // Tidepool Eddies (rotating seafoam swirl rings)
+      if (w.eddies && w.eddies.length) {
+        const eddyHit = GameState.collisions && GameState.collisions.inEddy;
+        for (const ed of w.eddies) {
+          ctx.save();
+          ctx.translate(ed.x, ed.y);
+          ctx.scale(1, 0.42);
+          ctx.rotate(t * 2.1 * ed.dir);
+          ctx.strokeStyle = eddyHit ? 'rgba(103, 232, 249, 0.72)' : 'rgba(186, 230, 253, 0.46)';
+          ctx.lineWidth = eddyHit ? 2.4 : 1.7;
+          for (let ring = 0; ring < 2; ring++) {
+            const rr = ed.radius * (0.48 + ring * 0.36);
+            ctx.beginPath();
+            ctx.arc(0, 0, rr, ring * 1.4, ring * 1.4 + Math.PI * 1.35);
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
       }
 
       // Expanding Water Surface Ripples
