@@ -47,14 +47,23 @@
     },
 
     capstan: {
-      x: 132,
-      y: 316,
-      radius: 42,
+      id: 'A',
+      name: 'Pier Winch',
+      x: 144,
+      y: 318,
+      radius: 27,
       angle: 0,
       angularVelocity: 0,
       brakeEngaged: false,
       ratchetAccumulator: 0,
+      pressure: 0,
+      overpressureTimer: 0,
+      visualState: 'selected',
+      power: 1,
+      linkedTo: null,
     },
+    capstans: [],
+    selectedCapstanIndex: 0,
 
     chain: {
       linkCount: 22,
@@ -193,6 +202,10 @@
         surgeAmp: 6,
         waveAmp: 7,
         pressureBuildRate: 18,
+        capstanNodes: [
+          { id: 'A', name: 'Pier Winch', x: 144, y: 318, radius: 27, power: 1.0, linkedTo: null },
+          { id: 'B', name: 'Terrace Winch', x: 64, y: 290, radius: 25, power: 0.95, linkedTo: 0 },
+        ],
         obstacles: [],
       },
       {
@@ -206,6 +219,11 @@
         surgeAmp: 12,
         waveAmp: 10,
         pressureBuildRate: 23,
+        capstanNodes: [
+          { id: 'A', name: 'Pier Winch', x: 144, y: 318, radius: 27, power: 1.0, linkedTo: null },
+          { id: 'B', name: 'Terrace Winch', x: 64, y: 290, radius: 25, power: 0.95, linkedTo: 0 },
+          { id: 'C', name: 'Bluff Anchor', x: 44, y: 218, radius: 23, power: 0.9, linkedTo: 1 },
+        ],
         obstacles: [
           { type: 'buoy', x: 520, y: 378, baseY: 378, radius: 18, phase: 0.4 },
         ],
@@ -221,6 +239,11 @@
         surgeAmp: 16,
         waveAmp: 13,
         pressureBuildRate: 26,
+        capstanNodes: [
+          { id: 'A', name: 'Pier Winch', x: 144, y: 318, radius: 27, power: 1.0, linkedTo: null },
+          { id: 'B', name: 'Terrace Winch', x: 64, y: 290, radius: 25, power: 0.95, linkedTo: 0 },
+          { id: 'C', name: 'Bluff Anchor', x: 44, y: 218, radius: 23, power: 0.9, linkedTo: 1 },
+        ],
         obstacles: [
           { type: 'reef', x: 585, y: 422, baseY: 422, radius: 24, phase: 0 },
           { type: 'buoy', x: 425, y: 380, baseY: 380, radius: 18, phase: 1.5 },
@@ -237,6 +260,12 @@
         surgeAmp: 20,
         waveAmp: 14,
         pressureBuildRate: 29,
+        capstanNodes: [
+          { id: 'A', name: 'Pier Winch', x: 144, y: 318, radius: 27, power: 1.0, linkedTo: null },
+          { id: 'B', name: 'Terrace Winch', x: 64, y: 290, radius: 25, power: 0.95, linkedTo: 0 },
+          { id: 'C', name: 'Bluff Anchor', x: 44, y: 218, radius: 23, power: 0.9, linkedTo: 1 },
+          { id: 'D', name: 'Quay Winch', x: 84, y: 368, radius: 23, power: 1.05, linkedTo: 0 },
+        ],
         obstacles: [
           { type: 'gate', x: 470, y: 315, width: 22, height: 110, phase: 0.2, period: 5.2 },
           { type: 'reef', x: 620, y: 426, baseY: 426, radius: 24, phase: 0 },
@@ -253,6 +282,12 @@
         surgeAmp: 24,
         waveAmp: 17,
         pressureBuildRate: 33,
+        capstanNodes: [
+          { id: 'A', name: 'Pier Winch', x: 144, y: 318, radius: 27, power: 1.0, linkedTo: null },
+          { id: 'B', name: 'Terrace Winch', x: 64, y: 290, radius: 25, power: 0.95, linkedTo: 0 },
+          { id: 'C', name: 'Bluff Anchor', x: 44, y: 218, radius: 23, power: 0.9, linkedTo: 1 },
+          { id: 'D', name: 'Quay Winch', x: 84, y: 368, radius: 23, power: 1.05, linkedTo: 0 },
+        ],
         obstacles: [
           { type: 'gate', x: 445, y: 315, width: 22, height: 112, phase: 1.1, period: 4.8 },
           { type: 'buoy', x: 605, y: 378, baseY: 378, radius: 19, phase: 2.0 },
@@ -279,11 +314,19 @@
       GameState.water.splashes = [];
       WaterSystem.init();
 
-      // Reset Capstan
-      GameState.capstan.angle = 0;
-      GameState.capstan.angularVelocity = 0;
-      GameState.capstan.brakeEngaged = false;
-      GameState.capstan.ratchetAccumulator = 0;
+      // Reset Capstan Nodes
+      GameState.capstans = lvl.capstanNodes.map((n, idx) => ({
+        ...n,
+        angle: 0,
+        angularVelocity: 0,
+        brakeEngaged: false,
+        ratchetAccumulator: 0,
+        pressure: 0,
+        overpressureTimer: 0,
+        visualState: idx === 0 ? 'selected' : 'inactive',
+      }));
+      GameState.selectedCapstanIndex = 0;
+      GameState.capstan = GameState.capstans[0];
 
       // Reset Barge
       GameState.barge.x = lvl.startX;
@@ -298,9 +341,10 @@
       GameState.barge.berthMaxX = lvl.berthMaxX;
 
       // Reset Chain
+      const primaryCap = GameState.capstans[0];
       const initialDist = Math.hypot(
-        (GameState.barge.x - GameState.barge.width * 0.45) - GameState.capstan.x,
-        (GameState.barge.y - 6) - GameState.capstan.y
+        (GameState.barge.x - GameState.barge.width * 0.45) - (primaryCap.x + primaryCap.radius + 4),
+        (GameState.barge.y - 6) - (primaryCap.y + 6)
       );
       GameState.chain.currentLength = clamp(initialDist + 16, GameState.chain.minLength, GameState.chain.maxLength);
       GameState.chain.tension = 0;
@@ -438,66 +482,113 @@
   };
 
   // =========================================================================
-  // 5. Capstan Machinery System
+  // 5. Capstan Machinery System (Multi-Node Interconnected Capstans)
   // =========================================================================
   const CapstanSystem = {
+    getSelected() {
+      return GameState.capstans[GameState.selectedCapstanIndex] || GameState.capstan;
+    },
+
+    selectNode(index) {
+      if (!GameState.capstans.length) return;
+      const idx = clamp(index, 0, GameState.capstans.length - 1);
+      GameState.selectedCapstanIndex = idx;
+      GameState.capstan = GameState.capstans[idx];
+      SoundSystem.ratchetClick(1.25);
+      this.refreshVisualStates();
+    },
+
+    cycleNode() {
+      if (!GameState.capstans.length) return;
+      this.selectNode((GameState.selectedCapstanIndex + 1) % GameState.capstans.length);
+    },
+
+    refreshVisualStates() {
+      GameState.capstans.forEach((node, idx) => {
+        if (node.pressure >= 78) {
+          node.visualState = 'overload';
+        } else if (idx === GameState.selectedCapstanIndex) {
+          node.visualState = 'selected';
+        } else if (Math.abs(node.angularVelocity) > 0.22) {
+          node.visualState = 'active';
+        } else {
+          node.visualState = 'inactive';
+        }
+      });
+    },
+
     update(dt) {
-      const cap = GameState.capstan;
+      const nodes = GameState.capstans;
+      if (!nodes.length) return;
       const inp = GameState.input;
       const chain = GameState.chain;
+      const selectedIdx = GameState.selectedCapstanIndex;
+      const selected = this.getSelected();
+      GameState.capstan = selected;
 
       if (inp.brakeToggleQueued) {
         inp.brakeToggleQueued = false;
-        cap.brakeEngaged = !cap.brakeEngaged;
-        SoundSystem.brakeToggle(cap.brakeEngaged);
+        selected.brakeEngaged = !selected.brakeEngaged;
+        SoundSystem.brakeToggle(selected.brakeEngaged);
       }
 
-      let driveTorque = 0;
-      if (!cap.brakeEngaged) {
-        if (inp.haul) driveTorque -= 11.5; // wind chain in (counter-clockwise)
-        if (inp.slack) driveTorque += 10.5; // pay out chain
-      }
+      for (let i = 0; i < nodes.length; i++) {
+        const cap = nodes[i];
+        const isSel = i === selectedIdx;
 
-      // Direct circular drag on capstan wheel
-      if (inp.pointerDown && inp.pointerOnCapstan && !cap.brakeEngaged) {
-        const curAngle = Math.atan2(inp.pointerY - cap.y, inp.pointerX - cap.x);
-        let dAngle = curAngle - inp.prevPointerAngle;
-        while (dAngle > Math.PI) dAngle -= Math.PI * 2;
-        while (dAngle < -Math.PI) dAngle += Math.PI * 2;
-        inp.prevPointerAngle = curAngle;
-        cap.angle += dAngle;
-        chain.currentLength = clamp(
-          chain.currentLength + dAngle * 24,
-          chain.minLength,
-          chain.maxLength
-        );
-        cap.angularVelocity = dAngle / Math.max(0.008, dt);
-      } else {
-        // Mechanical inertia + friction + back-pull under heavy chain tension
-        const resistance = chain.tension * 5.2;
-        if (cap.brakeEngaged) {
-          cap.angularVelocity *= Math.pow(0.002, dt);
+        // Direct circular drag on selected capstan wheel
+        if (isSel && inp.pointerDown && inp.pointerOnCapstan && !cap.brakeEngaged) {
+          const curAngle = Math.atan2(inp.pointerY - cap.y, inp.pointerX - cap.x);
+          let dAngle = curAngle - inp.prevPointerAngle;
+          while (dAngle > Math.PI) dAngle -= Math.PI * 2;
+          while (dAngle < -Math.PI) dAngle += Math.PI * 2;
+          inp.prevPointerAngle = curAngle;
+          cap.angle += dAngle;
+          chain.currentLength = clamp(
+            chain.currentLength + dAngle * 24 * cap.power,
+            chain.minLength,
+            chain.maxLength
+          );
+          cap.angularVelocity = dAngle / Math.max(0.008, dt);
         } else {
-          cap.angularVelocity += (driveTorque + resistance) * dt;
-          cap.angularVelocity *= Math.pow(0.04, dt);
-          cap.angularVelocity = clamp(cap.angularVelocity, -5.5, 5.5);
+          let driveTorque = 0;
+          if (isSel && !cap.brakeEngaged) {
+            if (inp.haul) driveTorque -= 11.8;
+            if (inp.slack) driveTorque += 10.5;
+          }
+
+          // Unbraked nodes feel slight chain back-pull; selected node gets full load
+          const loadFactor = isSel ? 5.2 : 1.4;
+          const resistance = chain.tension * loadFactor;
+
+          if (cap.brakeEngaged) {
+            cap.angularVelocity *= Math.pow(0.002, dt);
+          } else {
+            cap.angularVelocity += (driveTorque + resistance) * dt;
+            cap.angularVelocity *= Math.pow(0.04, dt);
+            cap.angularVelocity = clamp(cap.angularVelocity, -5.5, 5.5);
+          }
+
+          const deltaAngle = cap.angularVelocity * dt;
+          cap.angle += deltaAngle;
+          chain.currentLength = clamp(
+            chain.currentLength + deltaAngle * 26 * cap.power,
+            chain.minLength,
+            chain.maxLength
+          );
         }
 
-        const deltaAngle = cap.angularVelocity * dt;
-        cap.angle += deltaAngle;
-        chain.currentLength = clamp(
-          chain.currentLength + deltaAngle * 26,
-          chain.minLength,
-          chain.maxLength
-        );
+        // Ratchet audio click every ~28 degrees of rotation
+        cap.ratchetAccumulator += Math.abs(cap.angularVelocity * dt);
+        if (cap.ratchetAccumulator >= 0.48) {
+          cap.ratchetAccumulator = 0;
+          if (isSel || Math.abs(cap.angularVelocity) > 0.6) {
+            SoundSystem.ratchetClick(1 + chain.tension * 0.45);
+          }
+        }
       }
 
-      // Ratchet audio click every ~28 degrees of rotation
-      cap.ratchetAccumulator += Math.abs(cap.angularVelocity * dt);
-      if (cap.ratchetAccumulator >= 0.48) {
-        cap.ratchetAccumulator = 0;
-        SoundSystem.ratchetClick(1 + chain.tension * 0.45);
-      }
+      this.refreshVisualStates();
     },
   };
 
@@ -506,9 +597,10 @@
   // =========================================================================
   const ChainSystem = {
     getCapstanAttach() {
+      const lead = GameState.capstans[0] || GameState.capstan;
       return {
-        x: GameState.capstan.x + 28,
-        y: GameState.capstan.y + 8,
+        x: lead.x + lead.radius + 4,
+        y: lead.y + 6,
       };
     },
 
@@ -665,55 +757,71 @@
       const lvl = LevelSystem.getCurrentLevel();
       const ch = GameState.chain;
       const inp = GameState.input;
-      const cap = GameState.capstan;
+      const nodes = GameState.capstans.length ? GameState.capstans : [GameState.capstan];
+      const selectedIdx = GameState.selectedCapstanIndex;
 
       if (pr.ventCooldown > 0) pr.ventCooldown = Math.max(0, pr.ventCooldown - dt);
 
-      // Build pressure when hauling under load or holding heavy tension on brake
-      const haulingLoad = inp.haul && !cap.brakeEngaged ? (0.45 + ch.tension * 1.1) : 0;
-      const brakeStrain = cap.brakeEngaged ? ch.tension * 0.55 : 0;
-      const build = (haulingLoad + brakeStrain) * lvl.pressureBuildRate;
+      let maxNodePressure = 0;
+      for (let i = 0; i < nodes.length; i++) {
+        const cap = nodes[i];
+        const isSel = i === selectedIdx;
+        const haulingLoad = isSel && inp.haul && !cap.brakeEngaged ? (0.45 + ch.tension * 1.1) : 0;
+        const brakeStrain = cap.brakeEngaged ? ch.tension * 0.35 : 0;
+        const build = (haulingLoad + brakeStrain) * lvl.pressureBuildRate;
+        const cool = isSel && inp.haul ? 3 : 14;
 
-      // Passive cooling when idle
-      const cool = !inp.haul ? 12 : 3;
-      pr.value = clamp(pr.value + (build - cool) * dt, 0, pr.max);
+        cap.pressure = clamp((cap.pressure || 0) + (build - cool) * dt, 0, pr.max);
 
-      // Active Pressure Vent
-      if (inp.vent && pr.value > 2) {
-        pr.value = Math.max(0, pr.value - 52 * dt);
-        if (Math.random() < 0.45) {
-          this.spawnSteam(cap.x - 36, cap.y - 26, 2);
+        // Active Pressure Vent on selected capstan
+        if (isSel && inp.vent && cap.pressure > 2) {
+          cap.pressure = Math.max(0, cap.pressure - 54 * dt);
+          if (Math.random() < 0.45) {
+            this.spawnSteam(cap.x - cap.radius - 6, cap.y - 16, 2);
+          }
+          if (pr.ventCooldown <= 0) {
+            SoundSystem.ventSteam();
+            pr.ventCooldown = 0.22;
+          }
         }
-        if (pr.ventCooldown <= 0) {
-          SoundSystem.ventSteam();
-          pr.ventCooldown = 0.22;
+
+        if (cap.pressure >= 99) {
+          cap.overpressureTimer = (cap.overpressureTimer || 0) + dt;
+          if (cap.overpressureTimer >= pr.overpressureLimit) {
+            ch.snapped = true;
+            GameState.failReason = `Capstan ${cap.id} (${cap.name}) overpressured and ruptured the chain!`;
+            GameEngine.triggerGameOver();
+            return;
+          }
+        } else {
+          cap.overpressureTimer = Math.max(0, (cap.overpressureTimer || 0) - dt * 1.4);
         }
+
+        if (cap.pressure > maxNodePressure) maxNodePressure = cap.pressure;
       }
 
-      // Overpressure danger handling
-      if (pr.value >= 99) {
-        pr.overpressureTimer += dt;
+      const selected = CapstanSystem.getSelected();
+      pr.value = selected ? selected.pressure : maxNodePressure;
+      pr.overpressureTimer = selected ? selected.overpressureTimer : 0;
+
+      // Warning alarms & steam wisps for overloaded nodes
+      if (maxNodePressure >= 99) {
         this.alarmTimer += dt;
         if (this.alarmTimer >= 0.28) {
           this.alarmTimer = 0;
           SoundSystem.alarmBeep();
-          this.spawnSteam(cap.x - 36, cap.y - 26, 3);
+          const hot = nodes.find((n) => n.pressure >= 99) || selected;
+          this.spawnSteam(hot.x - hot.radius - 6, hot.y - 16, 3);
         }
-        if (pr.overpressureTimer >= pr.overpressureLimit) {
-          ch.snapped = true;
-          GameState.failReason = 'Boiler overpressure ruptured the main chain!';
-          GameEngine.triggerGameOver();
-        }
-      } else {
-        pr.overpressureTimer = Math.max(0, pr.overpressureTimer - dt * 1.4);
-        if (pr.value >= 78) {
-          this.alarmTimer += dt;
-          if (this.alarmTimer >= 0.55) {
-            this.alarmTimer = 0;
-            SoundSystem.alarmBeep();
-          }
+      } else if (maxNodePressure >= 78) {
+        this.alarmTimer += dt;
+        if (this.alarmTimer >= 0.55) {
+          this.alarmTimer = 0;
+          SoundSystem.alarmBeep();
         }
       }
+
+      CapstanSystem.refreshVisualStates();
 
       // Update steam particles
       for (let i = pr.steamParticles.length - 1; i >= 0; i--) {
@@ -873,6 +981,18 @@
           if (!e.repeat && GameState.status === 'playing') {
             GameState.input.brakeToggleQueued = true;
           }
+        } else if (e.key === 'Tab' && !e.repeat) {
+          if (GameState.status === 'playing') {
+            e.preventDefault();
+            CapstanSystem.cycleNode();
+            GameEngine.syncHUD();
+          }
+        } else if (['1', '2', '3', '4'].includes(e.key) && !e.repeat) {
+          const idx = Number(e.key) - 1;
+          if (GameState.status === 'playing' && idx < GameState.capstans.length) {
+            CapstanSystem.selectNode(idx);
+            GameEngine.syncHUD();
+          }
         } else if ((e.key === 'p' || e.key === 'P') && !e.repeat) {
           GameEngine.togglePause();
         } else if ((e.key === 'r' || e.key === 'R') && !e.repeat) {
@@ -898,16 +1018,31 @@
         }
       });
 
-      // Direct pointer/touch cranking on the 960x600 canvas
+      // Direct pointer/touch cranking & node selection on the 960x600 canvas
       const onPointerDown = (clientX, clientY) => {
         if (GameState.status !== 'playing') return;
         const pt = this.toLogicalPoint(clientX, clientY);
-        const cap = GameState.capstan;
         GameState.input.pointerDown = true;
         GameState.input.pointerX = pt.x;
         GameState.input.pointerY = pt.y;
-        const dist = Math.hypot(pt.x - cap.x, pt.y - cap.y);
-        if (dist <= cap.radius + 38) {
+
+        // Check if player clicked any capstan node
+        let hitIdx = -1;
+        let hitDist = Infinity;
+        GameState.capstans.forEach((node, idx) => {
+          const d = Math.hypot(pt.x - node.x, pt.y - node.y);
+          if (d <= node.radius + 22 && d < hitDist) {
+            hitDist = d;
+            hitIdx = idx;
+          }
+        });
+
+        if (hitIdx !== -1) {
+          if (hitIdx !== GameState.selectedCapstanIndex) {
+            CapstanSystem.selectNode(hitIdx);
+            GameEngine.syncHUD();
+          }
+          const cap = CapstanSystem.getSelected();
           GameState.input.pointerOnCapstan = true;
           GameState.input.prevPointerAngle = Math.atan2(pt.y - cap.y, pt.x - cap.x);
         } else {
@@ -948,6 +1083,13 @@
       document.getElementById('ctrl-brake').addEventListener('click', () => {
         if (GameState.status === 'playing') {
           GameState.input.brakeToggleQueued = true;
+        }
+      });
+
+      document.getElementById('ctrl-switch').addEventListener('click', () => {
+        if (GameState.status === 'playing') {
+          CapstanSystem.cycleNode();
+          GameEngine.syncHUD();
         }
       });
     },
@@ -1644,6 +1786,47 @@
 
     drawChain(ctx) {
       const ch = GameState.chain;
+      const nodes = GameState.capstans;
+
+      // 1. Interconnecting relay chains & brass chain guides between capstan nodes
+      for (const node of nodes) {
+        if (node.linkedTo !== null && nodes[node.linkedTo]) {
+          const target = nodes[node.linkedTo];
+          const pA = { x: node.x + node.radius * 0.65, y: node.y + 4 };
+          const pB = { x: target.x - target.radius * 0.72, y: target.y + 4 };
+          const midX = (pA.x + pB.x) * 0.5;
+          const midY = (pA.y + pB.y) * 0.5 + (node.brakeEngaged || target.brakeEngaged ? 3 : 7 - ch.tension * 5);
+
+          const linkColor =
+            node.visualState === 'overload' || target.visualState === 'overload'
+              ? '#fb7185'
+              : node.visualState === 'active' || target.visualState === 'active'
+                ? '#7dd3fc'
+                : '#64748b';
+
+          ctx.save();
+          ctx.strokeStyle = linkColor;
+          ctx.lineWidth = 3;
+          ctx.setLineDash([6, 4]);
+          ctx.beginPath();
+          ctx.moveTo(pA.x, pA.y);
+          ctx.quadraticCurveTo(midX, midY, pB.x, pB.y);
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          // Chain guide roller pulley halfway or at target entry
+          ctx.fillStyle = '#334155';
+          ctx.strokeStyle = '#e0a94f';
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.arc(pB.x, pB.y, 4.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+
+      // 2. Main haul chain from lead capstan (Node A) through pier chain guide to barge bow
       const links = ch.links;
       if (!links.length || ch.snapped) return;
 
@@ -1732,65 +1915,220 @@
     },
 
     drawCapstan(ctx) {
-      const cap = GameState.capstan;
-      const pr = GameState.pressure;
+      const nodes = GameState.capstans.length ? GameState.capstans : [GameState.capstan];
+      const t = GameState.elapsedTime;
+      for (let i = 0; i < nodes.length; i++) {
+        this.drawCapstanNode(ctx, nodes[i], i === GameState.selectedCapstanIndex, t);
+      }
+    },
+
+    drawCapstanNode(ctx, cap, isSelected, t) {
+      const r = cap.radius;
+      const vState = cap.visualState || (isSelected ? 'selected' : 'inactive');
+      const isOverload = vState === 'overload';
+      const isSpinning = Math.abs(cap.angularVelocity) > 0.22;
 
       ctx.save();
       ctx.translate(cap.x, cap.y);
 
-      // Steam pipe & pressure relief valve on left of capstan
+      // 1. State Aura / Selection Reticle
+      if (isOverload) {
+        const pulse = 0.45 + 0.55 * Math.sin(t * 10);
+        ctx.save();
+        ctx.fillStyle = `rgba(251, 113, 133, ${0.26 * pulse})`;
+        ctx.beginPath();
+        ctx.arc(0, 0, r + 18, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#fb7185';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(0, 0, r + 14, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      } else if (isSelected) {
+        ctx.save();
+        ctx.rotate(t * 0.9);
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([8, 6]);
+        ctx.beginPath();
+        ctx.arc(0, 0, r + 14, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      } else if (isSpinning) {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(52, 211, 153, 0.7)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(0, 0, r + 11, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // 2. Wooden Structure (Oak Cribbing Platform & Angled Struts)
+      const baseW = r * 2.15;
+      ctx.fillStyle = '#5c3c24';
+      ctx.fillRect(-baseW * 0.5, r * 0.42, baseW, 11);
+      ctx.strokeStyle = '#2d1c10';
+      ctx.lineWidth = 1.4;
+      ctx.strokeRect(-baseW * 0.5, r * 0.42, baseW, 11);
+
+      // Angled wooden A-frame supports
+      ctx.strokeStyle = '#734b2e';
+      ctx.lineWidth = 4.5;
+      ctx.beginPath();
+      ctx.moveTo(-baseW * 0.4, r * 0.42);
+      ctx.lineTo(-r * 0.45, -2);
+      ctx.moveTo(baseW * 0.4, r * 0.42);
+      ctx.lineTo(r * 0.45, -2);
+      ctx.stroke();
+
+      // 3. Metal Supports (Cast-Iron Collar & Side Valve Housing)
       ctx.fillStyle = '#334155';
-      ctx.fillRect(-52, -26, 22, 46);
-      ctx.fillStyle = pr.value > 75 ? '#fb7185' : '#e0a94f';
-      ctx.fillRect(-56, -32, 30, 8);
+      ctx.fillRect(-r - 12, -14, 12, 26); // pressure relief housing
+      ctx.fillStyle = isOverload ? '#fb7185' : isSelected ? '#e0a94f' : '#64748b';
+      ctx.fillRect(-r - 15, -18, 18, 6); // valve cap
 
-      // Pedestal mount
+      // Metal mounting flange plates under drum
+      ctx.fillStyle = '#475569';
+      ctx.fillRect(-r * 0.72, r * 0.25, r * 1.44, 7);
+
+      // 4. Bolts on Wooden Frame & Metal Brackets
+      ctx.fillStyle = '#cbd5e1';
+      for (const [bx, by] of [
+        [-baseW * 0.42, r * 0.42 + 5.5],
+        [baseW * 0.42, r * 0.42 + 5.5],
+        [-r * 0.56, r * 0.25 + 3.5],
+        [r * 0.56, r * 0.25 + 3.5],
+      ]) {
+        ctx.beginPath();
+        ctx.arc(bx, by, 2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // 5. Anchor Attachment Point & Chain Guide Fairlead (Seaward Side)
       ctx.fillStyle = '#1e293b';
-      ctx.fillRect(-26, 12, 52, 16);
+      ctx.strokeStyle = '#e0a94f';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(r + 4, 6, 5.5, 0, Math.PI * 2); // anchor shackle ring
+      ctx.fill();
+      ctx.stroke();
 
-      // Rotating capstan wheel & handspikes
+      // Brass chain guide chock rollers
+      ctx.fillStyle = '#e0a94f';
+      ctx.beginPath();
+      ctx.arc(r + 1, -2, 2.6, 0, Math.PI * 2);
+      ctx.arc(r + 1, 13, 2.6, 0, Math.PI * 2);
+      ctx.fill();
+
+      // 6. Rotating Drum & Mechanical Wooden Handles
       ctx.save();
       ctx.rotate(cap.angle);
 
-      ctx.strokeStyle = '#c97f22';
-      ctx.lineWidth = 6;
+      // 6 Wooden Handspikes (Mechanical Handles)
       for (let i = 0; i < 6; i++) {
         const a = (Math.PI * 2 * i) / 6;
+        ctx.save();
+        ctx.rotate(a);
+        // Iron socket
+        ctx.fillStyle = '#475569';
+        ctx.fillRect(r * 0.55, -3, r * 0.48, 6);
+        // Tapered wooden handle bar
+        ctx.fillStyle = vState === 'inactive' ? '#7c583c' : '#a47148';
+        ctx.fillRect(r * 0.85, -2.5, r * 0.52, 5);
+        // Brass handle tip
+        ctx.fillStyle = '#e0a94f';
         ctx.beginPath();
-        ctx.moveTo(0, 0);
-        ctx.lineTo(Math.cos(a) * (cap.radius + 10), Math.sin(a) * (cap.radius + 10));
+        ctx.arc(r * 1.38, 0, 2.6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // Outer Drum Rim
+      const rimColor = isOverload
+        ? '#fb7185'
+        : isSelected
+          ? '#38bdf8'
+          : isSpinning
+            ? '#34d399'
+            : '#64748b';
+
+      ctx.fillStyle = vState === 'inactive' ? '#1e293b' : '#2c3d52';
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = rimColor;
+      ctx.lineWidth = isSelected || isOverload ? 3.2 : 2.2;
+      ctx.stroke();
+
+      // Fluted Drum Ribs (makes rotational animation crisp & tactile)
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.45)';
+      ctx.lineWidth = 1.6;
+      for (let i = 0; i < 8; i++) {
+        const a = (Math.PI * 2 * i) / 8;
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(a) * (r * 0.44), Math.sin(a) * (r * 0.44));
+        ctx.lineTo(Math.cos(a) * (r * 0.9), Math.sin(a) * (r * 0.9));
         ctx.stroke();
       }
 
-      // Drum outer ring
-      ctx.fillStyle = '#334155';
+      // Inner Brass Hub & Flange Bolts
+      ctx.fillStyle = isOverload ? '#fca5a5' : isSelected ? '#e0a94f' : '#94a3b8';
       ctx.beginPath();
-      ctx.arc(0, 0, cap.radius, 0, Math.PI * 2);
+      ctx.arc(0, 0, r * 0.4, 0, Math.PI * 2);
       ctx.fill();
-      ctx.strokeStyle = '#e0a94f';
-      ctx.lineWidth = 4;
-      ctx.stroke();
 
-      // Inner brass hub
-      ctx.fillStyle = '#e0a94f';
-      ctx.beginPath();
-      ctx.arc(0, 0, 14, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.fillStyle = '#0f172a';
+      for (let i = 0; i < 4; i++) {
+        const a = (Math.PI * 2 * i) / 4;
+        ctx.beginPath();
+        ctx.arc(Math.cos(a) * (r * 0.25), Math.sin(a) * (r * 0.25), 1.7, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Center axle cap
       ctx.fillStyle = '#0f172a';
       ctx.beginPath();
-      ctx.arc(0, 0, 5, 0, Math.PI * 2);
+      ctx.arc(0, 0, 4, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
 
-      // Brake pawl indicator
-      ctx.fillStyle = cap.brakeEngaged ? '#fb7185' : '#64748b';
+      // 7. Per-Node Pressure Micro-Arc & Status Badge
+      if (cap.pressure > 3) {
+        ctx.strokeStyle = isOverload ? '#fb7185' : cap.pressure > 50 ? '#fbbf24' : '#38bdf8';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(0, 0, r + 6, -Math.PI * 0.5, -Math.PI * 0.5 + (Math.PI * 2 * cap.pressure) / 100);
+        ctx.stroke();
+      }
+
+      // Brake pawl indicator dot
+      ctx.fillStyle = cap.brakeEngaged ? '#fb7185' : '#475569';
       ctx.beginPath();
-      ctx.arc(cap.radius + 4, -cap.radius + 8, 6, 0, Math.PI * 2);
+      ctx.arc(r * 0.72, -r * 0.72, 4.5, 0, Math.PI * 2);
       ctx.fill();
-      ctx.fillStyle = '#e2e8f0';
-      ctx.font = '700 10px system-ui, sans-serif';
+
+      // Clear state label above node
+      const badgeText = isOverload
+        ? `${cap.id}: OVERLOAD`
+        : cap.brakeEngaged
+          ? `${cap.id}: BRAKE`
+          : isSelected
+            ? `${cap.id}: SELECTED`
+            : isSpinning
+              ? `${cap.id}: ACTIVE`
+              : `${cap.id}: IDLE`;
+      ctx.fillStyle = isOverload
+        ? '#fda4af'
+        : isSelected
+          ? '#7dd3fc'
+          : isSpinning
+            ? '#6ee7b7'
+            : '#94a3b8';
+      ctx.font = '800 9px system-ui, sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText(cap.brakeEngaged ? 'BRAKE ON' : 'DRAG / CRANK', 0, -cap.radius - 16);
+      ctx.fillText(badgeText, 0, -r - 17);
 
       ctx.restore();
     },
@@ -2110,6 +2448,7 @@
       this.elPressure = document.getElementById('ui-pressure');
       this.elScore = document.getElementById('ui-score');
       this.elBrakeBtn = document.getElementById('ctrl-brake');
+      this.elSwitchLabel = document.getElementById('ctrl-switch-label');
       this.elSoundBtn = document.getElementById('btn-sound');
 
       this.elOverlay = document.getElementById('overlay-screen');
@@ -2387,8 +2726,12 @@
       this.elPressure.textContent = `${pVal}%`;
       this.elPressure.className = 'chip-value' + (pVal >= 80 ? ' danger' : pVal >= 55 ? ' warn' : '');
       this.elScore.textContent = String(GameState.score);
-      this.elBrakeBtn.classList.toggle('engaged', GameState.capstan.brakeEngaged);
-      this.elBrakeBtn.setAttribute('aria-pressed', String(GameState.capstan.brakeEngaged));
+      const sel = CapstanSystem.getSelected();
+      this.elBrakeBtn.classList.toggle('engaged', Boolean(sel && sel.brakeEngaged));
+      this.elBrakeBtn.setAttribute('aria-pressed', String(Boolean(sel && sel.brakeEngaged)));
+      if (this.elSwitchLabel && GameState.capstans.length) {
+        this.elSwitchLabel.innerHTML = `NODE ${sel.id} (${GameState.selectedCapstanIndex + 1}/${GameState.capstans.length}) <small>(Tab)</small>`;
+      }
     },
 
     loop(now) {

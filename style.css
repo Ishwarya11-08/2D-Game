@@ -331,8 +331,8 @@ kbd {
 /* Control Deck */
 .control-deck {
   display: grid;
-  grid-template-columns: 1fr 1fr 1fr 1.6fr;
-  gap: 10px;
+  grid-template-columns: 1fr 1fr 1fr 1fr 1.5fr;
+  gap: 8px;
 }
 
 .deck-btn {
@@ -388,6 +388,15 @@ kbd {
 .deck-vent.active {
   background: rgba(52, 211, 153, 0.25);
   border-color: var(--emerald);
+}
+
+.deck-switch {
+  border-color: rgba(224, 169, 79, 0.35);
+}
+
+.deck-switch:hover {
+  border-color: var(--brass);
+  background: rgba(224, 169, 79, 0.14);
 }
 
 @media (max-width: 720px) {
