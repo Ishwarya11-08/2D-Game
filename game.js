@@ -16,11 +16,23 @@
     status: 'title', // 'title' | 'playing' | 'paused' | 'level_clear' | 'game_over' | 'victory'
     levelIndex: 0,
     selectedLevelIndex: 0,
+    unlockedLevelIndex: 0,
     clearedLevels: {},
+    levelRecords: {},
     score: 0,
     elapsedTime: 0,
     levelTime: 0,
     failReason: '',
+    objectives: {
+      tier: 'Introductory',
+      haulProgress: 0,
+      remainingPx: 0,
+      haulingDistance: 415,
+      berthProgress: 0,
+      secondaryLabel: '',
+      completed: false,
+      failed: false,
+    },
 
     input: {
       haul: false,
@@ -277,11 +289,21 @@
     levels: [
       {
         id: 1,
+        tier: 'Introductory',
         name: 'Sheltered Cove Tidepool',
         subtitle: 'Introductory Shift: master node selection, chain wrapping, ratcheting & tension against shifting currents. Moon-tide eddies remain inactive.',
+        objectiveLabel: 'Moor light barge in Sheltered Berth (Calm Cove)',
         startX: 700,
         berthMinX: 205,
         berthMaxX: 365,
+        haulingDistance: 415,
+        requiredDockTime: 1.4,
+        bargeWeight: 2.1,
+        capstanCount: 2,
+        chainConfig: { linkCount: 28, tensionLimit: 0.98, minLength: 42, maxLength: 740 },
+        currentStrength: { baseSpeed: 14, surgeAmp: 5, waveAmp: 7, shiftAmp: 8, shiftFreq: 0.24 },
+        pressureTolerance: { safeMax: 65, warnMax: 88, redline: 100, buildRate: 18, overpressureLimit: 0.5 },
+        eddyActivity: { active: false, moving: false, count: 0, intensityScale: 0 },
         currentSpeed: 14,
         surgeAmp: 5,
         waveAmp: 7,
@@ -295,11 +317,21 @@
       },
       {
         id: 2,
+        tier: 'Intermediate',
         name: 'Outbound Ebb Tide',
-        subtitle: 'Stronger ebb current pulls the barge seaward. Use Brake (B) and Vent (V) wisely.',
+        subtitle: 'Stronger ebb current pulls the barge seaward. Navigate past channel buoy and steady the 3-winch relay.',
+        objectiveLabel: 'Haul past outer channel buoy & hold berth against ebb',
         startX: 730,
         berthMinX: 200,
         berthMaxX: 350,
+        haulingDistance: 455,
+        requiredDockTime: 1.55,
+        bargeWeight: 2.35,
+        capstanCount: 3,
+        chainConfig: { linkCount: 28, tensionLimit: 0.96, minLength: 42, maxLength: 760 },
+        currentStrength: { baseSpeed: 22, surgeAmp: 8, waveAmp: 10, shiftAmp: 10, shiftFreq: 0.28 },
+        pressureTolerance: { safeMax: 60, warnMax: 85, redline: 100, buildRate: 23, overpressureLimit: 0.45 },
+        eddyActivity: { active: true, moving: false, count: 2, intensityScale: 0.9 },
         currentSpeed: 22,
         surgeAmp: 8,
         waveAmp: 10,
@@ -316,11 +348,21 @@
       },
       {
         id: 3,
+        tier: 'Intermediate',
         name: 'Reef Narrows',
-        subtitle: 'Time your hauling as swells lift the barge over submerged reef markers.',
+        subtitle: 'Time your hauling as swells lift the heavy freighter over submerged reef markers.',
+        objectiveLabel: 'Clear submerged reef & buoy without hull breach',
         startX: 745,
         berthMinX: 200,
         berthMaxX: 345,
+        haulingDistance: 472,
+        requiredDockTime: 1.65,
+        bargeWeight: 2.55,
+        capstanCount: 3,
+        chainConfig: { linkCount: 28, tensionLimit: 0.95, minLength: 42, maxLength: 780 },
+        currentStrength: { baseSpeed: 26, surgeAmp: 10, waveAmp: 13, shiftAmp: 12, shiftFreq: 0.32 },
+        pressureTolerance: { safeMax: 56, warnMax: 82, redline: 98, buildRate: 26, overpressureLimit: 0.42 },
+        eddyActivity: { active: true, moving: false, count: 2, intensityScale: 1.0 },
         currentSpeed: 26,
         surgeAmp: 10,
         waveAmp: 13,
@@ -338,11 +380,21 @@
       },
       {
         id: 4,
+        tier: 'Advanced',
         name: 'Lock Gate Surge',
         subtitle: 'Hydraulic lock gates cycle open and shut. Distribute load across 4 winches & brake on surges!',
+        objectiveLabel: 'Rotate 4 capstan nodes & thread cycling hydraulic lock gate',
         startX: 755,
         berthMinX: 195,
         berthMaxX: 340,
+        haulingDistance: 487,
+        requiredDockTime: 1.8,
+        bargeWeight: 2.85,
+        capstanCount: 4,
+        chainConfig: { linkCount: 30, tensionLimit: 0.94, minLength: 42, maxLength: 800 },
+        currentStrength: { baseSpeed: 30, surgeAmp: 12, waveAmp: 14, shiftAmp: 15, shiftFreq: 0.38 },
+        pressureTolerance: { safeMax: 52, warnMax: 78, redline: 96, buildRate: 29, overpressureLimit: 0.38 },
+        eddyActivity: { active: true, moving: true, count: 3, intensityScale: 1.1 },
         currentSpeed: 30,
         surgeAmp: 12,
         waveAmp: 14,
@@ -363,11 +415,21 @@
       },
       {
         id: 5,
+        tier: 'Advanced',
         name: 'Tempest Mooring',
         subtitle: 'Advanced Shift: balance load across 4 interconnected nodes, counter receding moon-tide eddies & steer a treacherous route.',
+        objectiveLabel: 'Master 4-winch load rotation through 3 receding eddies & storm route',
         startX: 775,
         berthMinX: 195,
         berthMaxX: 325,
+        haulingDistance: 515,
+        requiredDockTime: 1.9,
+        bargeWeight: 3.15,
+        capstanCount: 4,
+        chainConfig: { linkCount: 32, tensionLimit: 0.92, minLength: 42, maxLength: 820 },
+        currentStrength: { baseSpeed: 32, surgeAmp: 15, waveAmp: 16, shiftAmp: 18, shiftFreq: 0.42 },
+        pressureTolerance: { safeMax: 48, warnMax: 75, redline: 95, buildRate: 34, overpressureLimit: 0.35 },
+        eddyActivity: { active: true, moving: true, count: 3, intensityScale: 1.2 },
         currentSpeed: 32,
         surgeAmp: 15,
         waveAmp: 16,
@@ -394,6 +456,89 @@
       return this.levels[GameState.levelIndex] || this.levels[0];
     },
 
+    isUnlocked(index) {
+      return index >= 0 && index < this.levels.length && index <= GameState.unlockedLevelIndex;
+    },
+
+    unlockNext() {
+      const next = clamp(GameState.levelIndex + 1, 0, this.levels.length - 1);
+      if (next > GameState.unlockedLevelIndex) {
+        GameState.unlockedLevelIndex = next;
+      }
+      return GameState.unlockedLevelIndex;
+    },
+
+    recordCompletion(timeSec, hull) {
+      const lvl = this.getCurrentLevel();
+      GameState.clearedLevels[lvl.id] = true;
+      const prev = GameState.levelRecords[lvl.id] || { cleared: true, bestTime: Infinity, bestHull: 0, clears: 0 };
+      GameState.levelRecords[lvl.id] = {
+        cleared: true,
+        bestTime: Math.min(prev.bestTime, timeSec),
+        bestHull: Math.max(prev.bestHull, hull),
+        clears: prev.clears + 1,
+      };
+      this.unlockNext();
+    },
+
+    updateObjectives() {
+      const lvl = this.getCurrentLevel();
+      const b = GameState.barge;
+      const berthMid = (lvl.berthMinX + lvl.berthMaxX) * 0.5;
+      const totalDist = lvl.haulingDistance || Math.max(100, lvl.startX - berthMid);
+      const remainingPx = Math.max(0, b.x - lvl.berthMaxX);
+      const haulProgress = clamp((lvl.startX - b.x) / totalDist, 0, 1);
+      const berthProgress = clamp(b.dockedTime / Math.max(0.1, b.requiredDockTime), 0, 1);
+
+      GameState.objectives = {
+        tier: lvl.tier,
+        haulProgress,
+        remainingPx,
+        haulingDistance: totalDist,
+        berthProgress,
+        secondaryLabel: lvl.objectiveLabel || lvl.subtitle,
+        completed: this.checkCompletion(),
+        failed: Boolean(this.checkFailure()),
+      };
+    },
+
+    checkCompletion() {
+      const b = GameState.barge;
+      const ch = GameState.chain;
+      return (
+        GameState.collisions.inDockingZone &&
+        b.dockedTime >= b.requiredDockTime &&
+        !ch.snapped &&
+        b.hullIntegrity > 0
+      );
+    },
+
+    checkFailure() {
+      const lvl = this.getCurrentLevel();
+      const b = GameState.barge;
+      const ch = GameState.chain;
+      const redline = (lvl.pressureTolerance && lvl.pressureTolerance.redline) || GameState.pressure.redline;
+
+      if (b.hullIntegrity <= 0) {
+        return 'The barge hull sustained critical collision damage!';
+      }
+      if (ch.snapped) {
+        return GameState.failReason || 'The anchor chain ruptured under excessive load!';
+      }
+      if (GameState.pressure.value > redline) {
+        return `Capstan boiler exceeded ${redline}% pressure tolerance!`;
+      }
+      return null;
+    },
+
+    resetCampaign() {
+      GameState.score = 0;
+      GameState.selectedLevelIndex = 0;
+      GameState.unlockedLevelIndex = 0;
+      GameState.clearedLevels = {};
+      GameState.levelRecords = {};
+    },
+
     loadLevel(index) {
       GameState.levelIndex = clamp(index, 0, this.levels.length - 1);
       const lvl = this.getCurrentLevel();
@@ -401,15 +546,19 @@
       GameState.levelTime = 0;
       GameState.failReason = '';
 
-      // Reset Water
-      GameState.water.currentSpeed = lvl.currentSpeed;
-      GameState.water.surgeAmp = lvl.surgeAmp;
-      GameState.water.waveAmp = lvl.waveAmp;
-      GameState.water.shiftAmp = lvl.isAdvanced ? Math.max(12, lvl.surgeAmp * 1.25) : Math.max(8, lvl.surgeAmp * 1.15);
-      GameState.water.shiftFreq = lvl.isAdvanced ? 0.42 : 0.28;
+      // Reset Water from per-level currentStrength & eddyActivity specs
+      const cs = lvl.currentStrength || {};
+      const ea = lvl.eddyActivity || {};
+      GameState.water.currentSpeed = cs.baseSpeed ?? lvl.currentSpeed;
+      GameState.water.surgeAmp = cs.surgeAmp ?? lvl.surgeAmp;
+      GameState.water.waveAmp = cs.waveAmp ?? lvl.waveAmp;
+      GameState.water.shiftAmp = cs.shiftAmp ?? (lvl.isAdvanced ? Math.max(12, lvl.surgeAmp * 1.25) : Math.max(8, lvl.surgeAmp * 1.15));
+      GameState.water.shiftFreq = cs.shiftFreq ?? (lvl.isAdvanced ? 0.42 : 0.28);
       GameState.water.ripples = [];
       GameState.water.splashes = [];
-      WaterSystem.init(lvl.eddiesActive !== false, Boolean(lvl.movingEddies));
+      const eddiesOn = ea.active !== undefined ? ea.active : lvl.eddiesActive !== false;
+      const eddiesMoving = ea.moving !== undefined ? ea.moving : Boolean(lvl.movingEddies);
+      WaterSystem.init(eddiesOn, eddiesMoving);
 
       // Reset Advanced Stage load distribution metrics
       GameState.advanced = {
@@ -443,22 +592,28 @@
       GameState.capstan = GameState.capstans[0];
       GameState.ratchetSparks = [];
 
-      // Reset Barge
+      // Reset Barge from per-level bargeWeight & berth geometry
       GameState.barge.x = lvl.startX;
       GameState.barge.y = GameState.water.baseY - 12;
       GameState.barge.vx = 0;
       GameState.barge.vy = 0;
       GameState.barge.angle = 0;
       GameState.barge.angularVel = 0;
-      GameState.barge.mass = 2.2 + GameState.levelIndex * 0.14;
+      GameState.barge.mass = lvl.bargeWeight || 2.2 + GameState.levelIndex * 0.14;
       GameState.barge.momentumX = 0;
       GameState.barge.momentumY = 0;
       GameState.barge.hullIntegrity = 100;
       GameState.barge.dockedTime = 0;
+      GameState.barge.requiredDockTime = lvl.requiredDockTime || 1.6;
       GameState.barge.berthMinX = lvl.berthMinX;
       GameState.barge.berthMaxX = lvl.berthMaxX;
 
-      // Reset Chain
+      // Reset Chain from per-level chainConfig
+      const cc = lvl.chainConfig || {};
+      GameState.chain.linkCount = cc.linkCount || 28;
+      GameState.chain.tensionLimit = cc.tensionLimit || 0.96;
+      GameState.chain.minLength = cc.minLength || 42;
+      GameState.chain.maxLength = cc.maxLength || 740;
       const primaryCap = GameState.capstans[0];
       const initialDist = Math.hypot(
         (GameState.barge.x - GameState.barge.width * 0.45) - (primaryCap.x + primaryCap.radius + 4),
@@ -476,7 +631,12 @@
       GameState.chain.snagCount = 0;
       ChainSystem.init();
 
-      // Reset Pressure
+      // Reset Pressure from per-level pressureTolerance
+      const pt = lvl.pressureTolerance || {};
+      GameState.pressure.safeMax = pt.safeMax || 60;
+      GameState.pressure.warnMax = pt.warnMax || 85;
+      GameState.pressure.redline = pt.redline || 100;
+      GameState.pressure.overpressureLimit = pt.overpressureLimit || 0.45;
       GameState.pressure.value = 0;
       GameState.pressure.needleValue = 0;
       GameState.pressure.warningPulse = 0;
@@ -493,6 +653,7 @@
       }));
 
       TutorialSystem.init(index === 0);
+      this.updateObjectives();
     },
   };
 
@@ -4011,16 +4172,17 @@
       ctx.strokeStyle = 'rgba(148, 184, 218, 0.22)';
       ctx.strokeRect(16, 14, 336, 54);
 
+      const objPct = GameState.objectives ? Math.round(GameState.objectives.haulProgress * 100) : 0;
       ctx.fillStyle = '#e0a94f';
       ctx.font = '800 11px system-ui, sans-serif';
-      ctx.fillText(`SHIFT ${lvl.id} • ${lvl.name.toUpperCase()}`, 28, 31);
+      ctx.fillText(`SHIFT ${lvl.id} [${(lvl.tier || 'Shift').toUpperCase()}] • ${lvl.name.toUpperCase()}`, 28, 31);
 
       const cVec = WaterSystem.getCurrentVector(b.x, GameState.elapsedTime);
       const knots = Math.abs(cVec.x).toFixed(0);
       const dirArrow = cVec.x > 5 ? '→ SEAWARD' : cVec.x < -5 ? '← SHOREWARD' : '≈ SLACK TIDE';
       ctx.fillStyle = cVec.x > 26 ? '#fde68a' : cVec.x < -5 ? '#6ee7b7' : '#bae6fd';
       ctx.font = '700 11px system-ui, sans-serif';
-      ctx.fillText(`Current: ${knots} kt ${dirArrow}   •   Hull: ${b.hullIntegrity}%`, 28, 49);
+      ctx.fillText(`Cur: ${knots}kt ${dirArrow} • Hull: ${b.hullIntegrity}% • Haul: ${objPct}%`, 28, 49);
 
       // Subtle animated current intensity bar inside banner
       const barPct = clamp(Math.abs(cVec.x) / 56, 0, 1);
@@ -4667,8 +4829,7 @@
       });
 
       document.getElementById('menu-btn-restart').addEventListener('click', () => {
-        GameState.score = 0;
-        GameState.selectedLevelIndex = 0;
+        LevelSystem.resetCampaign();
         this.renderLevelSelector();
         this.launchSelectedLevel();
       });
@@ -4705,13 +4866,24 @@
       LevelSystem.levels.forEach((lvl, idx) => {
         const btn = document.createElement('button');
         btn.type = 'button';
+        const unlocked = LevelSystem.isUnlocked(idx);
         const cleared = Boolean(GameState.clearedLevels[lvl.id]);
-        btn.className = 'level-pill' + (idx === GameState.selectedLevelIndex ? ' selected' : '');
+        btn.className =
+          'level-pill' +
+          (idx === GameState.selectedLevelIndex ? ' selected' : '') +
+          (!unlocked ? ' locked' : '');
+        const badge = cleared ? '✓' : unlocked ? '' : '🔒';
         btn.innerHTML = `
-          <span class="level-pill-num">SHIFT ${lvl.id} ${cleared ? '✓' : ''}</span>
+          <span class="level-pill-num">SHIFT ${lvl.id} ${badge}</span>
+          <span class="level-pill-tier">${lvl.tier} • ${lvl.capstanCount}N</span>
           <span class="level-pill-name">${lvl.name}</span>
         `;
         btn.addEventListener('click', () => {
+          if (!LevelSystem.isUnlocked(idx)) {
+            SoundSystem.ratchetClank();
+            this.elMenuSelectedDesc.textContent = `Locked: Clear Shift ${idx} to unlock ${lvl.name}`;
+            return;
+          }
           GameState.selectedLevelIndex = idx;
           SoundSystem.ratchetClick(1.2);
           this.renderLevelSelector();
@@ -4720,8 +4892,10 @@
       });
 
       const sel = LevelSystem.levels[GameState.selectedLevelIndex] || LevelSystem.levels[0];
-      this.elMenuSelectedDesc.textContent = `Shift ${sel.id}: ${sel.name}`;
-      this.elMenuPlayLabel.textContent = `PLAY SHIFT ${sel.id}`;
+      const clearedSel = Boolean(GameState.clearedLevels[sel.id]);
+      this.elMenuSelectedDesc.textContent =
+        `Shift ${sel.id} (${sel.tier}): ${sel.name} • ${sel.bargeWeight}t Barge • ${sel.capstanCount} Capstans`;
+      this.elMenuPlayLabel.textContent = clearedSel ? `REPLAY SHIFT ${sel.id}` : `PLAY SHIFT ${sel.id}`;
     },
 
     openInstructions() {
@@ -4752,6 +4926,9 @@
     launchSelectedLevel() {
       SoundSystem.ensureContext();
       SoundSystem.brakeToggle(false);
+      if (!LevelSystem.isUnlocked(GameState.selectedLevelIndex)) {
+        GameState.selectedLevelIndex = GameState.unlockedLevelIndex;
+      }
       LevelSystem.loadLevel(GameState.selectedLevelIndex);
       this.elOverlay.classList.add('hidden');
       this.elIntroMenu.classList.add('view-hidden');
@@ -4762,8 +4939,7 @@
     },
 
     startGame() {
-      GameState.score = 0;
-      GameState.selectedLevelIndex = 0;
+      LevelSystem.resetCampaign();
       this.launchSelectedLevel();
     },
 
@@ -4828,8 +5004,8 @@
       const hullBonus = GameState.barge.hullIntegrity * 3;
       const timeBonus = Math.max(0, Math.round(180 - GameState.levelTime * 3));
       GameState.score += 250 + hullBonus + timeBonus;
-      const lvl = LevelSystem.getCurrentLevel();
-      GameState.clearedLevels[lvl.id] = true;
+      LevelSystem.recordCompletion(GameState.levelTime, GameState.barge.hullIntegrity);
+      LevelSystem.updateObjectives();
       SoundSystem.levelClear();
 
       const isFinal = GameState.levelIndex === LevelSystem.levels.length - 1;
@@ -4967,9 +5143,16 @@
         PressureSystem.update(dt);
         PhysicsSystem.update(dt, GameState.elapsedTime);
         TutorialSystem.update(dt);
+        LevelSystem.updateObjectives();
 
-        if (GameState.barge.dockedTime >= GameState.barge.requiredDockTime) {
+        if (GameState.status === 'playing' && LevelSystem.checkCompletion()) {
           this.triggerLevelClear();
+        } else if (GameState.status === 'playing') {
+          const failure = LevelSystem.checkFailure();
+          if (failure) {
+            GameState.failReason = failure;
+            this.triggerGameOver();
+          }
         }
         this.syncHUD();
         Renderer.render(this.ctx);

@@ -773,6 +773,27 @@ kbd {
   box-shadow: 0 0 16px rgba(224, 169, 79, 0.22);
 }
 
+.level-pill.locked {
+  opacity: 0.52;
+  filter: grayscale(0.45);
+  border-style: dashed;
+  cursor: not-allowed;
+}
+
+.level-pill.locked:hover {
+  border-color: var(--border-steel);
+  background: rgba(18, 35, 56, 0.75);
+  transform: none;
+}
+
+.level-pill-tier {
+  font-size: 0.58rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--cyan);
+}
+
 .level-pill-num {
   font-family: var(--font-mono);
   font-size: 0.68rem;
