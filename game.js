@@ -1057,6 +1057,7 @@
     },
 
     spawnRipple(x, y, maxRadius = 26) {
+      if (GameState.water.ripples.length >= 28) GameState.water.ripples.shift();
       GameState.water.ripples.push({
         x,
         y,
@@ -1089,6 +1090,7 @@
 
     spawnSplash(x, y, count = 6) {
       for (let i = 0; i < count; i++) {
+        if (GameState.water.splashes.length >= 48) GameState.water.splashes.shift();
         GameState.water.splashes.push({
           x: x + (Math.random() - 0.5) * 20,
           y,
@@ -1971,9 +1973,18 @@
       b.x += b.vx * dt;
       b.y = clamp(b.y + b.vy * dt, 260, 485);
 
-      // Wake disturbance when moving briskly
-      if (Math.abs(b.vx) > 26) {
+      // Wake disturbance, bow foam & stern funnel smoke plumes
+      if (Math.abs(b.vx) > 22) {
         WaterSystem.disturb(b.x - b.width * 0.42, b.vx * 0.18 * dt, 24);
+        if (Math.random() < 0.45) {
+          const bowDir = b.vx < 0 ? -1 : 1;
+          FxSystem.spawnFoam(b.x + bowDir * b.width * 0.44, WaterSystem.getSurfaceY(b.x) + 2, -b.vx * 0.25, 2);
+        }
+      }
+      if (Math.random() < (Math.abs(b.vx) > 20 || GameState.input.haul ? 0.22 : 0.08)) {
+        const stackX = b.x + b.width * 0.34 + 32;
+        const stackY = b.y - b.height * 0.5 - 42;
+        FxSystem.spawnSmoke(stackX, stackY, 1);
       }
 
       // Check berth zone dwell time via PhysicsSystem rectangular collision
@@ -1990,6 +2001,9 @@
 
       if (inBerth) {
         b.dockedTime += dt;
+        if (Math.random() < 0.25) {
+          FxSystem.spawnDockSparks(b.x - b.width * 0.46, b.y - 10, 1);
+        }
       } else {
         b.dockedTime = Math.max(0, b.dockedTime - dt * 0.8);
       }
@@ -3331,9 +3345,23 @@
       ctx.textAlign = 'center';
       ctx.fillText(inBerth ? '✓ DOCKING BERTH ALIGNED' : 'DESIGNATED DOCKING BERTH', berthCenterX, 280);
 
-      // Docking hold progress gauge
+      // Docking hold progress gauge + glowing emerald mooring hawser line
       if (b.dockedTime > 0) {
         const pct = clamp(b.dockedTime / b.requiredDockTime, 0, 1);
+        ctx.strokeStyle = `rgba(52, 211, 153, ${0.45 + 0.45 * pct})`;
+        ctx.lineWidth = 2.2;
+        ctx.setLineDash([6, 4]);
+        ctx.beginPath();
+        ctx.moveTo(162, 326);
+        ctx.quadraticCurveTo(
+          (162 + (b.x - b.width * 0.46)) * 0.5,
+          342 - 12 * pct,
+          b.x - b.width * 0.46,
+          b.y - 8
+        );
+        ctx.stroke();
+        ctx.setLineDash([]);
+
         ctx.fillStyle = 'rgba(7, 16, 27, 0.85)';
         ctx.fillRect(berthCenterX - 54, 298, 108, 8);
         ctx.fillStyle = '#34d399';
@@ -3417,8 +3445,13 @@
 
     drawBarge(ctx) {
       const b = GameState.barge;
+      const t = GameState.elapsedTime;
+      const vib = GameState.chain.tension > 0.72 ? (GameState.chain.tension - 0.72) * 4.5 : 0;
+      const vxOff = vib ? Math.sin(t * 68) * vib : 0;
+      const vyOff = vib ? Math.cos(t * 54) * vib * 0.6 : 0;
+
       ctx.save();
-      ctx.translate(b.x, b.y);
+      ctx.translate(b.x + vxOff, b.y + vyOff);
       ctx.rotate(b.angle);
 
       const hw = b.width * 0.5;
@@ -3434,9 +3467,16 @@
       ctx.lineWidth = 1.5;
       ctx.strokeRect(cabX, -hh - cabH, cabW, cabH);
 
-      // Cabin roof & brass signal lantern
+      // Cabin roof & warm glowing brass signal lantern
       ctx.fillStyle = '#1e293b';
       ctx.fillRect(cabX - 3, -hh - cabH - 4, cabW + 6, 5);
+      const lGlow = ctx.createRadialGradient(cabX + cabW * 0.5, -hh - cabH - 9, 1, cabX + cabW * 0.5, -hh - cabH - 9, 18);
+      lGlow.addColorStop(0, 'rgba(254, 240, 138, 0.55)');
+      lGlow.addColorStop(1, 'rgba(254, 240, 138, 0)');
+      ctx.fillStyle = lGlow;
+      ctx.beginPath();
+      ctx.arc(cabX + cabW * 0.5, -hh - cabH - 9, 18, 0, Math.PI * 2);
+      ctx.fill();
       ctx.fillStyle = '#fef08a';
       ctx.beginPath();
       ctx.arc(cabX + cabW * 0.5, -hh - cabH - 9, 3.2, 0, Math.PI * 2);
@@ -5203,6 +5243,9 @@
       LevelSystem.updateObjectives();
       SoundSystem.levelClear();
 
+      // Trigger celebratory mooring sparks
+      FxSystem.spawnDockSparks(GameState.barge.x - GameState.barge.width * 0.35, GameState.barge.y - 16, 18);
+
       const isFinal = GameState.levelIndex === LevelSystem.levels.length - 1;
       GameState.status = isFinal ? 'victory' : 'level_clear';
 
@@ -5365,6 +5408,7 @@
         BargeSystem.update(dt, GameState.elapsedTime);
         PressureSystem.update(dt);
         PhysicsSystem.update(dt, GameState.elapsedTime);
+        FxSystem.update(dt);
         TutorialSystem.update(dt);
         LevelSystem.updateObjectives();
 
@@ -5383,6 +5427,7 @@
         // Keep ambient harbor waves gently moving behind pause/end overlays
         WaterSystem.update(dt, GameState.elapsedTime);
         ChainSystem.update(dt);
+        FxSystem.update(dt);
         Renderer.render(this.ctx);
       }
 
