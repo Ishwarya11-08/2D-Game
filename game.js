@@ -1769,8 +1769,8 @@
       const currentStress = 0.8 + clamp(Math.max(0, cVec.x) / 36, 0, 0.75) + eddyLoadFactor;
       const tensionStress = ch.tension * 1.15 + ch.snagCount * 0.06;
       const eddyDirectPressure =
-        (cols.inEddy ? 8.5 * (cols.eddyIntensity || 1) : 0) +
-        (cols.chainInEddy ? 5.5 : 0);
+        (cols.inEddy ? 14 * (cols.eddyIntensity || 1) : 0) +
+        (cols.chainInEddy ? 9 : 0);
 
       let maxNodePressure = 0;
       for (let i = 0; i < nodes.length; i++) {
@@ -1800,8 +1800,8 @@
           // Releasing the ratchet pawl relieves pressure quickly
           cool = 26;
         } else if (!inp.haul) {
-          // Idle cooling when not actively cranking
-          cool = 15;
+          // Idle cooling when not actively cranking (damped while trapped in a moon-tide eddy)
+          cool = cols.inEddy || cols.chainInEddy ? 6 : 15;
         }
 
         const rawPressure = (cap.pressure || 0) + (build - cool) * dt;
