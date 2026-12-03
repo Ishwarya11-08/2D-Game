@@ -173,6 +173,9 @@
       <div class="canvas-aspect-box">
         <canvas id="game-canvas" width="960" height="600" aria-label="Halycon Capston Game Canvas"></canvas>
 
+        <!-- Live Interaction Visual Feedback Banner -->
+        <div id="interaction-feedback" class="interaction-feedback hidden" aria-live="polite"></div>
+
         <!-- Pause / Level Complete / Game Over Overlay -->
         <div id="overlay-screen" class="overlay-screen hidden">
           <div class="overlay-card">
@@ -192,25 +195,37 @@
 
     <!-- Touch & Quick Action Control Deck (Desktop + Mobile friendly) -->
     <footer class="control-deck" aria-label="Capstan Controls">
-      <button id="ctrl-switch" class="deck-btn deck-switch" type="button" title="Switch Capstan Node (Tab)">
+      <button id="ctrl-switch" class="deck-btn deck-switch" type="button" title="Switch Capstan Node (Tab / Q / E)">
         <span class="deck-icon">◎</span>
         <span id="ctrl-switch-label" class="deck-label">NODE 1/2 <small>(Tab)</small></span>
       </button>
-      <button id="ctrl-slack" class="deck-btn deck-slack" type="button">
+      <button id="ctrl-slack" class="deck-btn deck-slack" type="button" title="Pay Out / Slack Chain (A / ←)">
         <span class="deck-icon">◀</span>
         <span class="deck-label">SLACK <small>(A / ←)</small></span>
       </button>
-      <button id="ctrl-brake" class="deck-btn deck-brake" type="button" aria-pressed="false">
+      <button id="ctrl-brake" class="deck-btn deck-brake" type="button" aria-pressed="false" title="Toggle Ratchet Brake (B)">
         <span class="deck-icon">⛨</span>
         <span class="deck-label">BRAKE <small>(B)</small></span>
       </button>
-      <button id="ctrl-vent" class="deck-btn deck-vent" type="button">
+      <button id="ctrl-vent" class="deck-btn deck-vent" type="button" title="Vent Steam Pressure (V)">
         <span class="deck-icon">💨</span>
         <span class="deck-label">VENT <small>(V)</small></span>
       </button>
-      <button id="ctrl-haul" class="deck-btn deck-haul" type="button">
+      <button id="ctrl-trim-up" class="deck-btn deck-trim" type="button" title="Lift Barge Bow Trim (W / ↑)">
+        <span class="deck-icon">▲</span>
+        <span class="deck-label">TRIM UP <small>(W / ↑)</small></span>
+      </button>
+      <button id="ctrl-trim-down" class="deck-btn deck-trim" type="button" title="Lower Barge Bow Trim (S / ↓)">
+        <span class="deck-icon">▼</span>
+        <span class="deck-label">TRIM DN <small>(S / ↓)</small></span>
+      </button>
+      <button id="ctrl-reposition" class="deck-btn deck-reposition" type="button" title="Reposition Barge to Channel Staging (T)">
+        <span class="deck-icon">↺</span>
+        <span class="deck-label">REPOS <small>(T)</small></span>
+      </button>
+      <button id="ctrl-haul" class="deck-btn deck-haul" type="button" title="Ratchet & Haul Capstan (D / → / Space)">
         <span class="deck-icon">⚙</span>
-        <span class="deck-label">HAUL CAPSTAN <small>(D / → / Space)</small></span>
+        <span class="deck-label">HAUL <small>(D / Space)</small></span>
       </button>
     </footer>
   </div>

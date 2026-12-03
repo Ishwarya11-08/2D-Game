@@ -26,12 +26,17 @@
       haul: false,
       slack: false,
       vent: false,
+      trimUp: false,
+      trimDown: false,
       brakeToggleQueued: false,
       pointerDown: false,
       pointerOnCapstan: false,
       pointerX: 0,
       pointerY: 0,
       prevPointerAngle: 0,
+      hoverCapstanIndex: -1,
+      feedbackText: '',
+      feedbackUntil: 0,
     },
 
     water: {
@@ -66,13 +71,17 @@
     selectedCapstanIndex: 0,
 
     chain: {
-      linkCount: 22,
+      linkCount: 28,
       links: [],
+      interChains: [],
       currentLength: 520,
       minLength: 42,
       maxLength: 740,
       tension: 0, // 0..1
       snapped: false,
+      ratchetOffset: 0,
+      wrappedCoils: 1,
+      snagCount: 0,
     },
 
     barge: {
@@ -349,6 +358,8 @@
       GameState.chain.currentLength = clamp(initialDist + 16, GameState.chain.minLength, GameState.chain.maxLength);
       GameState.chain.tension = 0;
       GameState.chain.snapped = false;
+      GameState.chain.ratchetOffset = 0;
+      GameState.chain.snagCount = 0;
       ChainSystem.init();
 
       // Reset Pressure
@@ -494,13 +505,48 @@
       const idx = clamp(index, 0, GameState.capstans.length - 1);
       GameState.selectedCapstanIndex = idx;
       GameState.capstan = GameState.capstans[idx];
+      GameState.input.pointerOnCapstan = false;
       SoundSystem.ratchetClick(1.25);
       this.refreshVisualStates();
     },
 
-    cycleNode() {
+    cycleNode(dir = 1) {
       if (!GameState.capstans.length) return;
-      this.selectNode((GameState.selectedCapstanIndex + 1) % GameState.capstans.length);
+      const len = GameState.capstans.length;
+      this.selectNode((GameState.selectedCapstanIndex + dir + len) % len);
+    },
+
+    ratchetStep() {
+      const cap = this.getSelected();
+      const ch = GameState.chain;
+      if (!cap || cap.brakeEngaged) {
+        GameEngine.showFeedback('⛨ RELEASE BRAKE TO RATCHET');
+        SoundSystem.brakeToggle(true);
+        return;
+      }
+      const stepAngle = -0.38;
+      cap.angle += stepAngle;
+      cap.angularVelocity = -2.8;
+      ch.currentLength = clamp(ch.currentLength + stepAngle * 26 * cap.power, ch.minLength, ch.maxLength);
+      ch.ratchetOffset += stepAngle * 2.2;
+      SoundSystem.ratchetClick(1.15 + ch.tension * 0.4);
+      GameEngine.showFeedback(`⚙ RATCHET STEP • NODE ${cap.id}`);
+    },
+
+    adjustChain(deltaPx) {
+      const cap = this.getSelected();
+      const ch = GameState.chain;
+      if (cap && cap.brakeEngaged) {
+        GameEngine.showFeedback('⛨ BRAKE LOCKED — CANNOT ADJUST');
+        return;
+      }
+      ch.currentLength = clamp(ch.currentLength + deltaPx, ch.minLength, ch.maxLength);
+      if (cap) {
+        cap.angle += deltaPx * 0.025;
+      }
+      ch.ratchetOffset += deltaPx * 0.05;
+      SoundSystem.ratchetClick(deltaPx < 0 ? 1.2 : 0.85);
+      GameEngine.showFeedback(deltaPx < 0 ? '⚙ CHAIN SHORTENED' : '◀ CHAIN PAID OUT');
     },
 
     refreshVisualStates() {
@@ -536,21 +582,26 @@
         const cap = nodes[i];
         const isSel = i === selectedIdx;
 
-        // Direct circular drag on selected capstan wheel
+        // Direct circular drag on selected capstan wheel (when actively dragged)
+        let handledByDrag = false;
         if (isSel && inp.pointerDown && inp.pointerOnCapstan && !cap.brakeEngaged) {
           const curAngle = Math.atan2(inp.pointerY - cap.y, inp.pointerX - cap.x);
           let dAngle = curAngle - inp.prevPointerAngle;
           while (dAngle > Math.PI) dAngle -= Math.PI * 2;
           while (dAngle < -Math.PI) dAngle += Math.PI * 2;
           inp.prevPointerAngle = curAngle;
-          cap.angle += dAngle;
-          chain.currentLength = clamp(
-            chain.currentLength + dAngle * 24 * cap.power,
-            chain.minLength,
-            chain.maxLength
-          );
-          cap.angularVelocity = dAngle / Math.max(0.008, dt);
-        } else {
+          if (Math.abs(dAngle) > 0.001) {
+            handledByDrag = true;
+            cap.angle += dAngle;
+            chain.currentLength = clamp(
+              chain.currentLength + dAngle * 24 * cap.power,
+              chain.minLength,
+              chain.maxLength
+            );
+            cap.angularVelocity = dAngle / Math.max(0.008, dt);
+          }
+        }
+        if (!handledByDrag) {
           let driveTorque = 0;
           if (isSel && !cap.brakeEngaged) {
             if (inp.haul) driveTorque -= 11.8;
@@ -586,14 +637,25 @@
             SoundSystem.ratchetClick(1 + chain.tension * 0.45);
           }
         }
+
+        // Track per-node wrapped drum coils & ratchet link animation offset
+        const wrapContrib = clamp((chain.maxLength - chain.currentLength) / 140, 0, 4.5);
+        cap.wrappedCoils = 1.2 + wrapContrib * 0.55 + Math.abs(cap.angle) * 0.08;
       }
+
+      // Advance animated link travel offset from total active rotation
+      const selNode = this.getSelected();
+      if (selNode) {
+        chain.ratchetOffset += selNode.angularVelocity * dt * 2.2;
+      }
+      chain.wrappedCoils = clamp(1.2 + (chain.maxLength - chain.currentLength) / 115, 1, 6);
 
       this.refreshVisualStates();
     },
   };
 
   // =========================================================================
-  // 6. Chain System (Multi-link Catenary & Tension Constraint)
+  // 6. Chain System (Dynamic Verlet Multi-Segment Anchor Chain Simulation)
   // =========================================================================
   const ChainSystem = {
     getCapstanAttach() {
@@ -617,46 +679,247 @@
     },
 
     init() {
+      const ch = GameState.chain;
       const p0 = this.getCapstanAttach();
       const p1 = this.getBargeAttach();
-      const count = GameState.chain.linkCount;
-      GameState.chain.links = [];
+      const count = ch.linkCount;
+      ch.links = [];
       for (let i = 0; i <= count; i++) {
         const t = i / count;
-        GameState.chain.links.push({
-          x: lerp(p0.x, p1.x, t),
-          y: lerp(p0.y, p1.y, t),
-        });
+        const x = lerp(p0.x, p1.x, t);
+        const y = lerp(p0.y, p1.y, t);
+        ch.links.push({ x, y, oldX: x, oldY: y });
       }
+
+      // Initialize Verlet segments for each interconnecting node-to-node chain
+      ch.interChains = [];
+      const nodes = GameState.capstans;
+      for (let idx = 0; idx < nodes.length; idx++) {
+        const node = nodes[idx];
+        if (node.linkedTo !== null && nodes[node.linkedTo]) {
+          const target = nodes[node.linkedTo];
+          const a = { x: node.x + node.radius * 0.65, y: node.y + 4 };
+          const b = { x: target.x - target.radius * 0.72, y: target.y + 4 };
+          const segs = 10;
+          const pts = [];
+          for (let j = 0; j <= segs; j++) {
+            const u = j / segs;
+            const px = lerp(a.x, b.x, u);
+            const py = lerp(a.y, b.y, u);
+            pts.push({ x: px, y: py, oldX: px, oldY: py });
+          }
+          ch.interChains.push({
+            fromIdx: idx,
+            toIdx: node.linkedTo,
+            restLen: Math.hypot(b.x - a.x, b.y - a.y) * 1.08,
+            links: pts,
+          });
+        }
+      }
+    },
+
+    collideLinkWithEnvironment(pt) {
+      let snagged = false;
+
+      // 1. Left pier deck & rocky coastal wall boundary
+      if (pt.x < 174 && pt.y > 326) {
+        // Keep link on top of pier deck or seaward of pier face
+        const dyTop = pt.y - 325;
+        const dxSide = 175 - pt.x;
+        if (dyTop < dxSide && pt.y < 346) {
+          pt.y = 325;
+        } else {
+          pt.x = 175;
+        }
+      }
+
+      // 2. Right rocky headland & shallow cove seabed floor
+      if (pt.x > 844 && pt.y > 395) {
+        pt.x = 844;
+      }
+      if (pt.y > 542) {
+        pt.y = 542;
+      }
+
+      // 3. Environmental obstacles (buoys, submerged reefs, cycling lock gates)
+      for (const obs of GameState.obstacles) {
+        if (obs.type === 'buoy' || obs.type === 'reef') {
+          const dx = pt.x - obs.x;
+          const dy = pt.y - obs.y;
+          const minR = obs.radius + 4;
+          const dSq = dx * dx + dy * dy;
+          if (dSq < minR * minR) {
+            const d = Math.sqrt(dSq) || 0.001;
+            pt.x = obs.x + (dx / d) * minR;
+            pt.y = obs.y + (dy / d) * minR;
+            snagged = true;
+          }
+        } else if (obs.type === 'gate') {
+          const gateBottom = obs.y + obs.height - (obs.gateLift || 0);
+          const gateLeft = obs.x - obs.width * 0.5 - 3;
+          const gateRight = obs.x + obs.width * 0.5 + 3;
+          if (pt.x > gateLeft && pt.x < gateRight && pt.y < gateBottom) {
+            // Deflect chain beneath descending lock gate or to nearest face
+            const distBot = gateBottom - pt.y;
+            const distLeft = pt.x - gateLeft;
+            const distRight = gateRight - pt.x;
+            if (distBot <= distLeft && distBot <= distRight) {
+              pt.y = gateBottom;
+            } else if (distLeft < distRight) {
+              pt.x = gateLeft;
+            } else {
+              pt.x = gateRight;
+            }
+            snagged = true;
+          }
+        }
+      }
+
+      return snagged;
     },
 
     update(dt) {
       const ch = GameState.chain;
       const p0 = this.getCapstanAttach();
       const p1 = this.getBargeAttach();
-
-      const dx = p1.x - p0.x;
-      const dy = p1.y - p0.y;
-      const dist = Math.hypot(dx, dy);
-
-      // Compute chain tension (0 when slack, 0..1 when taut/stretched)
-      const stretch = dist - ch.currentLength;
-      const targetTension = stretch > 0 ? clamp(stretch / 45, 0, 1) : 0;
-      ch.tension = lerp(ch.tension, targetTension, clamp(dt * 12, 0, 1));
-
-      // Compute catenary sag for visual links
-      const slack = Math.max(0, ch.currentLength - dist);
-      const maxSag = clamp(slack * 0.45, 0, 88);
       const count = ch.linkCount;
       if (ch.links.length !== count + 1) this.init();
 
-      for (let i = 0; i <= count; i++) {
-        const t = i / count;
-        const sagOffset = Math.sin(t * Math.PI) * maxSag;
-        const targetX = lerp(p0.x, p1.x, t);
-        const targetY = lerp(p0.y, p1.y, t) + sagOffset;
-        ch.links[i].x = lerp(ch.links[i].x, targetX, clamp(dt * 24, 0, 1));
-        ch.links[i].y = lerp(ch.links[i].y, targetY, clamp(dt * 24, 0, 1));
+      const current = WaterSystem.getEffectiveCurrent(GameState.elapsedTime);
+      const stepDt = Math.min(dt, 0.025);
+      const segLen = ch.currentLength / count;
+
+      // 1. Verlet integration for main anchor chain links
+      for (let i = 1; i < count; i++) {
+        const pt = ch.links[i];
+        const vx = (pt.x - pt.oldX);
+        const vy = (pt.y - pt.oldY);
+        pt.oldX = pt.x;
+        pt.oldY = pt.y;
+
+        const waterY = WaterSystem.getSurfaceY(pt.x);
+        const submerged = pt.y > waterY;
+        const damping = submerged ? 0.88 : 0.96;
+        const gravity = submerged ? 175 : 460;
+        const currentPush = submerged ? current * 0.35 : 0;
+
+        // Subtle mechanical ratchet jitter when hauling under tension
+        const sel = CapstanSystem.getSelected();
+        const ratchetJitter =
+          sel && Math.abs(sel.angularVelocity) > 0.35 && ch.tension > 0.25
+            ? (Math.sin(GameState.elapsedTime * 42 + i) * 18 * ch.tension)
+            : 0;
+
+        pt.x += vx * damping + currentPush * stepDt * stepDt * 8;
+        pt.y += vy * damping + (gravity + ratchetJitter) * stepDt * stepDt;
+      }
+
+      // 2. Iterative distance constraint solver + environmental collisions
+      let snags = 0;
+      const iterations = 12;
+      for (let iter = 0; iter < iterations; iter++) {
+        ch.links[0].x = p0.x;
+        ch.links[0].y = p0.y;
+        ch.links[count].x = p1.x;
+        ch.links[count].y = p1.y;
+
+        for (let i = 0; i < count; i++) {
+          const a = ch.links[i];
+          const b = ch.links[i + 1];
+          const dx = b.x - a.x;
+          const dy = b.y - a.y;
+          const dist = Math.hypot(dx, dy) || 0.0001;
+          const diff = (dist - segLen) / dist;
+
+          if (i === 0) {
+            b.x -= dx * diff;
+            b.y -= dy * diff;
+          } else if (i + 1 === count) {
+            a.x += dx * diff;
+            a.y += dy * diff;
+          } else {
+            a.x += dx * diff * 0.5;
+            a.y += dy * diff * 0.5;
+            b.x -= dx * diff * 0.5;
+            b.y -= dy * diff * 0.5;
+          }
+        }
+
+        // Collide intermediate links on final passes
+        if (iter >= iterations - 3) {
+          for (let i = 1; i < count; i++) {
+            if (this.collideLinkWithEnvironment(ch.links[i]) && iter === iterations - 1) {
+              snags += 1;
+            }
+          }
+        }
+      }
+      ch.snagCount = snags;
+
+      // Compute actual path length along deformed chain (captures snagging tension too!)
+      let pathLen = 0;
+      for (let i = 0; i < count; i++) {
+        pathLen += Math.hypot(
+          ch.links[i + 1].x - ch.links[i].x,
+          ch.links[i + 1].y - ch.links[i].y
+        );
+      }
+      const straightDist = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+      const effectiveStretch = Math.max(straightDist, pathLen * 0.99) - ch.currentLength;
+      const snagBonus = snags > 0 ? Math.min(0.25, snags * 0.05) : 0;
+      const targetTension =
+        effectiveStretch > 0
+          ? clamp(effectiveStretch / 42 + snagBonus, 0, 1)
+          : snagBonus;
+      ch.tension = lerp(ch.tension, targetTension, clamp(dt * 12, 0, 1));
+
+      // 3. Update interconnecting Verlet chains between capstan nodes
+      const capNodes = GameState.capstans;
+      for (const ic of ch.interChains) {
+        const fromNode = capNodes[ic.fromIdx];
+        const toNode = capNodes[ic.toIdx];
+        if (!fromNode || !toNode) continue;
+        const aPin = { x: fromNode.x + fromNode.radius * 0.65, y: fromNode.y + 4 };
+        const bPin = { x: toNode.x - toNode.radius * 0.72, y: toNode.y + 4 };
+        const segCount = ic.links.length - 1;
+        const tautness = fromNode.brakeEngaged || toNode.brakeEngaged || ch.tension > 0.35 ? 0.98 : 1.07;
+        const icSegLen = (Math.hypot(bPin.x - aPin.x, bPin.y - aPin.y) * tautness) / segCount;
+
+        for (let j = 1; j < segCount; j++) {
+          const p = ic.links[j];
+          const vx = (p.x - p.oldX) * 0.88;
+          const vy = (p.y - p.oldY) * 0.88;
+          p.oldX = p.x;
+          p.oldY = p.y;
+          p.x += vx;
+          p.y += vy + 320 * stepDt * stepDt;
+        }
+        for (let iter = 0; iter < 6; iter++) {
+          ic.links[0].x = aPin.x;
+          ic.links[0].y = aPin.y;
+          ic.links[segCount].x = bPin.x;
+          ic.links[segCount].y = bPin.y;
+          for (let j = 0; j < segCount; j++) {
+            const pA = ic.links[j];
+            const pB = ic.links[j + 1];
+            const dx = pB.x - pA.x;
+            const dy = pB.y - pA.y;
+            const d = Math.hypot(dx, dy) || 0.0001;
+            const diff = (d - icSegLen) / d;
+            if (j === 0) {
+              pB.x -= dx * diff;
+              pB.y -= dy * diff;
+            } else if (j + 1 === segCount) {
+              pA.x += dx * diff;
+              pA.y += dy * diff;
+            } else {
+              pA.x += dx * diff * 0.5;
+              pA.y += dy * diff * 0.5;
+              pB.x -= dx * diff * 0.5;
+              pB.y -= dy * diff * 0.5;
+            }
+          }
+        }
       }
     },
   };
@@ -665,9 +928,34 @@
   // 7. Barge Movement & Buoyancy System
   // =========================================================================
   const BargeSystem = {
+    reposition() {
+      const b = GameState.barge;
+      const lvl = LevelSystem.getCurrentLevel();
+      const ch = GameState.chain;
+      const lead = GameState.capstans[0] || GameState.capstan;
+
+      b.x = lvl.startX;
+      b.y = GameState.water.baseY - 12;
+      b.vx = 0;
+      b.vy = 0;
+      b.angle = 0;
+      b.angularVel = 0;
+      b.dockedTime = 0;
+
+      const dist = Math.hypot((b.x - b.width * 0.45) - (lead.x + lead.radius + 4), (b.y - 6) - (lead.y + 6));
+      ch.currentLength = clamp(dist + 18, ch.minLength, ch.maxLength);
+      ch.tension = 0;
+      ch.snagCount = 0;
+      ChainSystem.init();
+      WaterSystem.disturb(b.x, 85, 48);
+      SoundSystem.splash();
+      GameEngine.showFeedback('↺ BARGE REPOSITIONED TO CHANNEL STAGING');
+    },
+
     update(dt, time) {
       const b = GameState.barge;
       const ch = GameState.chain;
+      const inp = GameState.input;
 
       // Sample water surface at bow & stern for realistic buoyancy & pitch
       const bowX = b.x - b.width * 0.36;
@@ -675,10 +963,12 @@
       const bowWaterY = WaterSystem.getSurfaceY(bowX);
       const sternWaterY = WaterSystem.getSurfaceY(sternX);
       const avgWaterY = (bowWaterY + sternWaterY) * 0.5;
-      const targetPitch = Math.atan2(sternWaterY - bowWaterY, sternX - bowX);
+      const trimLift = inp.trimUp ? -16 : inp.trimDown ? 12 : 0;
+      const trimPitch = inp.trimUp ? -0.09 : inp.trimDown ? 0.08 : 0;
+      const targetPitch = Math.atan2(sternWaterY - bowWaterY, sternX - bowX) + trimPitch;
 
-      // Vertical spring buoyancy
-      const submergedDepth = b.y + 8 - avgWaterY;
+      // Vertical spring buoyancy + trim repositioning
+      const submergedDepth = b.y + 8 - (avgWaterY + trimLift);
       const buoyancyForce = -submergedDepth * 28 - b.vy * 4.2;
       b.vy += buoyancyForce * dt;
       b.y += b.vy * dt;
@@ -692,24 +982,35 @@
       const current = WaterSystem.getEffectiveCurrent(time);
       const dragForce = (current - b.vx) * 2.1;
 
-      // Chain pulling force when taut
+      // Chain pulling force & bow pitch torque from Verlet chain when taut
       let chainForceX = 0;
-      if (!ch.snapped) {
+      let chainForceY = 0;
+      if (!ch.snapped && ch.links.length >= 2) {
         const p0 = ChainSystem.getCapstanAttach();
         const p1 = ChainSystem.getBargeAttach();
-        const dx = p1.x - p0.x;
-        const dy = p1.y - p0.y;
-        const dist = Math.hypot(dx, dy) || 1;
-        const stretch = dist - ch.currentLength;
-        if (stretch > 0) {
-          const pull = stretch * 11.5;
-          chainForceX = -(dx / dist) * pull;
+        const lastPrev = ch.links[ch.links.length - 2];
+        const segDx = p1.x - lastPrev.x;
+        const segDy = p1.y - lastPrev.y;
+        const segDist = Math.hypot(segDx, segDy) || 1;
+
+        const directDx = p1.x - p0.x;
+        const directDy = p1.y - p0.y;
+        const directDist = Math.hypot(directDx, directDy) || 1;
+        const stretch = directDist - ch.currentLength;
+
+        if (stretch > 0 || ch.tension > 0.05) {
+          const pull = Math.max(0, stretch) * 11.5 + ch.tension * 18;
+          chainForceX = -(segDx / segDist) * pull;
+          chainForceY = -(segDy / segDist) * pull * 0.25;
+          // Bow dips slightly toward chain pull direction under high tension
+          b.angularVel += (chainForceY * 0.0025 - ch.tension * 0.14) * dt;
         }
       }
 
-      // Horizontal acceleration
+      // Horizontal & subtle vertical chain response
       const ax = (dragForce + chainForceX) / b.mass;
       b.vx += ax * dt;
+      b.vy += (chainForceY / b.mass) * dt;
       b.x += b.vx * dt;
 
       // Wake disturbance when moving briskly
@@ -975,22 +1276,59 @@
         } else if (e.key === 'a' || e.key === 'A' || e.key === 'ArrowLeft') {
           if (GameState.status === 'playing') e.preventDefault();
           GameState.input.slack = true;
+        } else if (e.key === 'w' || e.key === 'W' || e.key === 'ArrowUp') {
+          if (GameState.status === 'playing') e.preventDefault();
+          GameState.input.trimUp = true;
+        } else if (e.key === 's' || e.key === 'S' || e.key === 'ArrowDown') {
+          if (GameState.status === 'playing') e.preventDefault();
+          GameState.input.trimDown = true;
         } else if (e.key === 'v' || e.key === 'V' || e.key === 'Shift') {
           GameState.input.vent = true;
         } else if (e.key === 'b' || e.key === 'B') {
           if (!e.repeat && GameState.status === 'playing') {
             GameState.input.brakeToggleQueued = true;
           }
-        } else if (e.key === 'Tab' && !e.repeat) {
+        } else if ((e.key === 'f' || e.key === 'F') && !e.repeat) {
+          if (GameState.status === 'playing') {
+            CapstanSystem.ratchetStep();
+            GameEngine.syncHUD();
+          }
+        } else if ((e.key === '[' || e.key === '-') && GameState.status === 'playing') {
+          CapstanSystem.adjustChain(-14);
+          GameEngine.syncHUD();
+        } else if ((e.key === ']' || e.key === '=') && GameState.status === 'playing') {
+          CapstanSystem.adjustChain(14);
+          GameEngine.syncHUD();
+        } else if ((e.key === 't' || e.key === 'T') && !e.repeat) {
+          if (GameState.status === 'playing') {
+            BargeSystem.reposition();
+            GameEngine.pulseControl('ctrl-reposition');
+            GameEngine.syncHUD();
+          }
+        } else if ((e.key === 'Tab' || e.key === 'e' || e.key === 'E') && !e.repeat) {
           if (GameState.status === 'playing') {
             e.preventDefault();
-            CapstanSystem.cycleNode();
+            CapstanSystem.cycleNode(1);
+            const sel = CapstanSystem.getSelected();
+            GameEngine.showFeedback(`◎ SELECTED NODE ${sel.id}: ${sel.name.toUpperCase()}`);
+            GameEngine.pulseControl('ctrl-switch');
+            GameEngine.syncHUD();
+          }
+        } else if ((e.key === 'q' || e.key === 'Q') && !e.repeat) {
+          if (GameState.status === 'playing') {
+            CapstanSystem.cycleNode(-1);
+            const sel = CapstanSystem.getSelected();
+            GameEngine.showFeedback(`◎ SELECTED NODE ${sel.id}: ${sel.name.toUpperCase()}`);
+            GameEngine.pulseControl('ctrl-switch');
             GameEngine.syncHUD();
           }
         } else if (['1', '2', '3', '4'].includes(e.key) && !e.repeat) {
           const idx = Number(e.key) - 1;
           if (GameState.status === 'playing' && idx < GameState.capstans.length) {
             CapstanSystem.selectNode(idx);
+            const sel = CapstanSystem.getSelected();
+            GameEngine.showFeedback(`◎ SELECTED NODE ${sel.id}: ${sel.name.toUpperCase()}`);
+            GameEngine.pulseControl('ctrl-switch');
             GameEngine.syncHUD();
           }
         } else if ((e.key === 'p' || e.key === 'P') && !e.repeat) {
@@ -1013,20 +1351,17 @@
           GameState.input.haul = false;
         } else if (e.key === 'a' || e.key === 'A' || e.key === 'ArrowLeft') {
           GameState.input.slack = false;
+        } else if (e.key === 'w' || e.key === 'W' || e.key === 'ArrowUp') {
+          GameState.input.trimUp = false;
+        } else if (e.key === 's' || e.key === 'S' || e.key === 'ArrowDown') {
+          GameState.input.trimDown = false;
         } else if (e.key === 'v' || e.key === 'V' || e.key === 'Shift') {
           GameState.input.vent = false;
         }
       });
 
-      // Direct pointer/touch cranking & node selection on the 960x600 canvas
-      const onPointerDown = (clientX, clientY) => {
-        if (GameState.status !== 'playing') return;
-        const pt = this.toLogicalPoint(clientX, clientY);
-        GameState.input.pointerDown = true;
-        GameState.input.pointerX = pt.x;
-        GameState.input.pointerY = pt.y;
-
-        // Check if player clicked any capstan node
+      // Direct pointer/touch cranking, hover highlight & node selection on the 960x600 canvas
+      const findCapstanHit = (pt) => {
         let hitIdx = -1;
         let hitDist = Infinity;
         GameState.capstans.forEach((node, idx) => {
@@ -1036,10 +1371,23 @@
             hitIdx = idx;
           }
         });
+        return hitIdx;
+      };
 
+      const onPointerDown = (clientX, clientY) => {
+        if (GameState.status !== 'playing') return;
+        const pt = this.toLogicalPoint(clientX, clientY);
+        GameState.input.pointerDown = true;
+        GameState.input.pointerX = pt.x;
+        GameState.input.pointerY = pt.y;
+
+        const hitIdx = findCapstanHit(pt);
         if (hitIdx !== -1) {
           if (hitIdx !== GameState.selectedCapstanIndex) {
             CapstanSystem.selectNode(hitIdx);
+            const sel = CapstanSystem.getSelected();
+            GameEngine.showFeedback(`◎ SELECTED NODE ${sel.id}: ${sel.name.toUpperCase()}`);
+            GameEngine.pulseControl('ctrl-switch');
             GameEngine.syncHUD();
           }
           const cap = CapstanSystem.getSelected();
@@ -1056,8 +1404,9 @@
       };
 
       const onPointerMove = (clientX, clientY) => {
-        if (!GameState.input.pointerDown) return;
         const pt = this.toLogicalPoint(clientX, clientY);
+        GameState.input.hoverCapstanIndex = GameState.status === 'playing' ? findCapstanHit(pt) : -1;
+        if (!GameState.input.pointerDown) return;
         GameState.input.pointerX = pt.x;
         GameState.input.pointerY = pt.y;
       };
@@ -1072,23 +1421,48 @@
         onPointerDown(e.clientX, e.clientY);
       });
       canvas.addEventListener('pointermove', (e) => onPointerMove(e.clientX, e.clientY));
+      canvas.addEventListener('pointerleave', () => {
+        GameState.input.hoverCapstanIndex = -1;
+      });
       canvas.addEventListener('pointerup', onPointerUp);
       canvas.addEventListener('pointercancel', onPointerUp);
+
+      // Mouse wheel fine chain adjustment
+      canvas.addEventListener('wheel', (e) => {
+        if (GameState.status !== 'playing') return;
+        e.preventDefault();
+        CapstanSystem.adjustChain(e.deltaY > 0 ? 12 : -12);
+        GameEngine.syncHUD();
+      }, { passive: false });
 
       // Hold-button bindings for mobile & desktop Control Deck
       this.bindHoldButton('ctrl-haul', 'haul');
       this.bindHoldButton('ctrl-slack', 'slack');
       this.bindHoldButton('ctrl-vent', 'vent');
+      this.bindHoldButton('ctrl-trim-up', 'trimUp');
+      this.bindHoldButton('ctrl-trim-down', 'trimDown');
 
       document.getElementById('ctrl-brake').addEventListener('click', () => {
         if (GameState.status === 'playing') {
           GameState.input.brakeToggleQueued = true;
+          GameEngine.showFeedback('⛨ RATCHET BRAKE TOGGLED');
         }
       });
 
       document.getElementById('ctrl-switch').addEventListener('click', () => {
         if (GameState.status === 'playing') {
-          CapstanSystem.cycleNode();
+          CapstanSystem.cycleNode(1);
+          const sel = CapstanSystem.getSelected();
+          GameEngine.showFeedback(`◎ SELECTED NODE ${sel.id}: ${sel.name.toUpperCase()}`);
+          GameEngine.pulseControl('ctrl-switch');
+          GameEngine.syncHUD();
+        }
+      });
+
+      document.getElementById('ctrl-reposition').addEventListener('click', () => {
+        if (GameState.status === 'playing') {
+          BargeSystem.reposition();
+          GameEngine.pulseControl('ctrl-reposition');
           GameEngine.syncHUD();
         }
       });
@@ -1781,52 +2155,101 @@
       ctx.arc(-hw * 0.92, -10, 5.5, 0, Math.PI * 2);
       ctx.fill();
 
+      // Visual feedback for active bow trim repositioning
+      if (GameState.input.trimUp || GameState.input.trimDown) {
+        const up = GameState.input.trimUp;
+        ctx.fillStyle = '#7dd3fc';
+        ctx.font = '800 11px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(up ? '▲ BOW LIFT' : '▼ BOW DIP', -hw * 0.55, -hh - 28);
+      }
+
       ctx.restore();
+    },
+
+    drawForgedChainSegments(ctx, links, baseColor, highlightColor, linkScale = 1, ratchetOffset = 0) {
+      if (!links || links.length < 2) return;
+      for (let i = 0; i < links.length - 1; i++) {
+        const a = links[i];
+        const b = links[i + 1];
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const segDist = Math.hypot(dx, dy) || 1;
+        const angle = Math.atan2(dy, dx);
+        const mx = (a.x + b.x) * 0.5;
+        const my = (a.y + b.y) * 0.5;
+
+        // Animated phase shifts alternating flat vs edge-on links during ratcheting
+        const phaseIdx = Math.floor(i + ratchetOffset * 2);
+        const isFlatLink = Math.abs(phaseIdx) % 2 === 0;
+
+        ctx.save();
+        ctx.translate(mx, my);
+        ctx.rotate(angle);
+
+        const len = Math.max(7, segDist * 0.62) * linkScale;
+        const wid = (isFlatLink ? 3.8 : 2.1) * linkScale;
+
+        // Outer forged link silhouette
+        ctx.strokeStyle = baseColor;
+        ctx.lineWidth = 2.1 * linkScale;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, len, wid, 0, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Specular metallic glint on upper edge
+        ctx.strokeStyle = highlightColor;
+        ctx.lineWidth = 0.9 * linkScale;
+        ctx.beginPath();
+        ctx.ellipse(0, -0.5 * linkScale, len * 0.72, wid * 0.55, 0, Math.PI * 1.1, Math.PI * 1.9);
+        ctx.stroke();
+
+        // Stud pin across flat link center
+        if (isFlatLink) {
+          ctx.strokeStyle = baseColor;
+          ctx.lineWidth = 1.4 * linkScale;
+          ctx.beginPath();
+          ctx.moveTo(0, -wid * 0.85);
+          ctx.lineTo(0, wid * 0.85);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
     },
 
     drawChain(ctx) {
       const ch = GameState.chain;
       const nodes = GameState.capstans;
 
-      // 1. Interconnecting relay chains & brass chain guides between capstan nodes
-      for (const node of nodes) {
-        if (node.linkedTo !== null && nodes[node.linkedTo]) {
-          const target = nodes[node.linkedTo];
-          const pA = { x: node.x + node.radius * 0.65, y: node.y + 4 };
-          const pB = { x: target.x - target.radius * 0.72, y: target.y + 4 };
-          const midX = (pA.x + pB.x) * 0.5;
-          const midY = (pA.y + pB.y) * 0.5 + (node.brakeEngaged || target.brakeEngaged ? 3 : 7 - ch.tension * 5);
+      // 1. Interconnecting Verlet relay chains & brass chain guides between capstan nodes
+      for (const ic of ch.interChains || []) {
+        const fromNode = nodes[ic.fromIdx];
+        const toNode = nodes[ic.toIdx];
+        if (!fromNode || !toNode) continue;
 
-          const linkColor =
-            node.visualState === 'overload' || target.visualState === 'overload'
-              ? '#fb7185'
-              : node.visualState === 'active' || target.visualState === 'active'
-                ? '#7dd3fc'
-                : '#64748b';
+        const isHot = fromNode.visualState === 'overload' || toNode.visualState === 'overload';
+        const isAct = fromNode.visualState === 'active' || toNode.visualState === 'active';
+        const baseColor = isHot ? '#fb7185' : isAct ? '#7dd3fc' : '#64748b';
+        const hiColor = isHot ? '#fecdd3' : '#e0f2fe';
 
+        this.drawForgedChainSegments(ctx, ic.links, baseColor, hiColor, 0.72, ch.ratchetOffset * 0.7);
+
+        // Brass chain guide roller pulley at target entry
+        const lastPt = ic.links[ic.links.length - 1];
+        if (lastPt) {
           ctx.save();
-          ctx.strokeStyle = linkColor;
-          ctx.lineWidth = 3;
-          ctx.setLineDash([6, 4]);
-          ctx.beginPath();
-          ctx.moveTo(pA.x, pA.y);
-          ctx.quadraticCurveTo(midX, midY, pB.x, pB.y);
-          ctx.stroke();
-          ctx.setLineDash([]);
-
-          // Chain guide roller pulley halfway or at target entry
           ctx.fillStyle = '#334155';
           ctx.strokeStyle = '#e0a94f';
           ctx.lineWidth = 1.6;
           ctx.beginPath();
-          ctx.arc(pB.x, pB.y, 4.5, 0, Math.PI * 2);
+          ctx.arc(lastPt.x, lastPt.y, 4.5, 0, Math.PI * 2);
           ctx.fill();
           ctx.stroke();
           ctx.restore();
         }
       }
 
-      // 2. Main haul chain from lead capstan (Node A) through pier chain guide to barge bow
+      // 2. Main Verlet anchor chain from lead capstan (Node A) to barge bow
       const links = ch.links;
       if (!links.length || ch.snapped) return;
 
@@ -1836,29 +2259,28 @@
           : ch.tension > 0.45
             ? '#fbbf24'
             : '#94a3b8';
+      const hiColor =
+        ch.tension > 0.78
+          ? '#fecdd3'
+          : ch.tension > 0.45
+            ? '#fef08a'
+            : '#e2e8f0';
 
-      ctx.save();
-      ctx.strokeStyle = strainColor;
-      ctx.lineWidth = 3.5;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(links[0].x, links[0].y);
-      for (let i = 1; i < links.length; i++) {
-        ctx.lineTo(links[i].x, links[i].y);
-      }
-      ctx.stroke();
+      this.drawForgedChainSegments(ctx, links, strainColor, hiColor, 1.0, ch.ratchetOffset);
 
-      // Individual iron link ovals
-      ctx.fillStyle = '#0f172a';
-      ctx.strokeStyle = strainColor;
-      ctx.lineWidth = 1.6;
-      for (let i = 1; i < links.length - 1; i += 2) {
-        ctx.beginPath();
-        ctx.arc(links[i].x, links[i].y, 3.2, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
+      // Visual snag indicator when chain rubs against reef, buoy, or closed gate
+      if (ch.snagCount > 0) {
+        const mid = links[Math.floor(links.length * 0.5)];
+        if (mid) {
+          ctx.save();
+          ctx.strokeStyle = 'rgba(251, 191, 36, 0.75)';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.arc(mid.x, mid.y, 8, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
       }
-      ctx.restore();
     },
 
     drawWater(ctx, t) {
@@ -1918,11 +2340,17 @@
       const nodes = GameState.capstans.length ? GameState.capstans : [GameState.capstan];
       const t = GameState.elapsedTime;
       for (let i = 0; i < nodes.length; i++) {
-        this.drawCapstanNode(ctx, nodes[i], i === GameState.selectedCapstanIndex, t);
+        this.drawCapstanNode(
+          ctx,
+          nodes[i],
+          i === GameState.selectedCapstanIndex,
+          i === GameState.input.hoverCapstanIndex,
+          t
+        );
       }
     },
 
-    drawCapstanNode(ctx, cap, isSelected, t) {
+    drawCapstanNode(ctx, cap, isSelected, isHovered, t) {
       const r = cap.radius;
       const vState = cap.visualState || (isSelected ? 'selected' : 'inactive');
       const isOverload = vState === 'overload';
@@ -1930,6 +2358,17 @@
 
       ctx.save();
       ctx.translate(cap.x, cap.y);
+
+      // Hover ring for mouse/pointer discoverability
+      if (isHovered && !isSelected) {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(224, 169, 79, 0.75)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(0, 0, r + 15, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
 
       // 1. State Aura / Selection Reticle
       if (isOverload) {
@@ -1955,6 +2394,19 @@
         ctx.arc(0, 0, r + 14, 0, Math.PI * 2);
         ctx.stroke();
         ctx.restore();
+
+        // Active hauling / slacking rotational direction cue around selected capstan
+        if (GameState.input.haul && !cap.brakeEngaged) {
+          ctx.fillStyle = '#7dd3fc';
+          ctx.font = '800 11px system-ui, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText('↺ HAUL', 0, r + 26);
+        } else if (GameState.input.slack && !cap.brakeEngaged) {
+          ctx.fillStyle = '#fde68a';
+          ctx.font = '800 11px system-ui, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText('↻ SLACK', 0, r + 26);
+        }
       } else if (isSpinning) {
         ctx.save();
         ctx.strokeStyle = 'rgba(52, 211, 153, 0.7)';
@@ -2072,6 +2524,20 @@
         ctx.lineTo(Math.cos(a) * (r * 0.9), Math.sin(a) * (r * 0.9));
         ctx.stroke();
       }
+
+      // Wrapped Chain Coils Wound Around the Rotating Drum Barrel
+      const coils = clamp(Math.round(cap.wrappedCoils || 2), 1, 5);
+      const wrapColor = isOverload ? '#fb7185' : GameState.chain.tension > 0.6 ? '#fbbf24' : '#94a3b8';
+      for (let c = 0; c < coils; c++) {
+        const coilR = r * (0.48 + c * 0.085);
+        ctx.strokeStyle = wrapColor;
+        ctx.lineWidth = 2.4;
+        ctx.setLineDash([5, 2.5]);
+        ctx.beginPath();
+        ctx.arc(0, 0, coilR, 0.15 * c, Math.PI * 2 - 0.2);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
 
       // Inner Brass Hub & Flange Bolts
       ctx.fillStyle = isOverload ? '#fca5a5' : isSelected ? '#e0a94f' : '#94a3b8';
@@ -2448,7 +2914,13 @@
       this.elPressure = document.getElementById('ui-pressure');
       this.elScore = document.getElementById('ui-score');
       this.elBrakeBtn = document.getElementById('ctrl-brake');
+      this.elHaulBtn = document.getElementById('ctrl-haul');
+      this.elSlackBtn = document.getElementById('ctrl-slack');
+      this.elVentBtn = document.getElementById('ctrl-vent');
+      this.elTrimUpBtn = document.getElementById('ctrl-trim-up');
+      this.elTrimDownBtn = document.getElementById('ctrl-trim-down');
       this.elSwitchLabel = document.getElementById('ctrl-switch-label');
+      this.elFeedback = document.getElementById('interaction-feedback');
       this.elSoundBtn = document.getElementById('btn-sound');
 
       this.elOverlay = document.getElementById('overlay-screen');
@@ -2720,6 +3192,22 @@
       this.elOverlay.classList.remove('hidden');
     },
 
+    showFeedback(msg, duration = 1.4) {
+      GameState.input.feedbackText = msg;
+      GameState.input.feedbackUntil = GameState.elapsedTime + duration;
+      if (this.elFeedback) {
+        this.elFeedback.textContent = msg;
+        this.elFeedback.classList.remove('hidden');
+      }
+    },
+
+    pulseControl(id) {
+      const btn = document.getElementById(id);
+      if (!btn) return;
+      btn.classList.add('active');
+      setTimeout(() => btn.classList.remove('active'), 160);
+    },
+
     syncHUD() {
       this.elLevel.textContent = `${GameState.levelIndex + 1} / ${LevelSystem.levels.length}`;
       const pVal = Math.round(GameState.pressure.value);
@@ -2731,6 +3219,22 @@
       this.elBrakeBtn.setAttribute('aria-pressed', String(Boolean(sel && sel.brakeEngaged)));
       if (this.elSwitchLabel && GameState.capstans.length) {
         this.elSwitchLabel.innerHTML = `NODE ${sel.id} (${GameState.selectedCapstanIndex + 1}/${GameState.capstans.length}) <small>(Tab)</small>`;
+      }
+
+      // Visual active sync for keyboard + touch controls
+      this.elHaulBtn.classList.toggle('active', GameState.input.haul);
+      this.elSlackBtn.classList.toggle('active', GameState.input.slack);
+      this.elVentBtn.classList.toggle('active', GameState.input.vent);
+      this.elTrimUpBtn.classList.toggle('active', GameState.input.trimUp);
+      this.elTrimDownBtn.classList.toggle('active', GameState.input.trimDown);
+
+      if (this.elFeedback) {
+        if (GameState.elapsedTime < GameState.input.feedbackUntil && GameState.input.feedbackText) {
+          this.elFeedback.textContent = GameState.input.feedbackText;
+          this.elFeedback.classList.remove('hidden');
+        } else {
+          this.elFeedback.classList.add('hidden');
+        }
       }
     },
 
