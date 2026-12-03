@@ -54,8 +54,20 @@
       flowParticles: [],
       eddies: [],
       eddiesActive: false,
+      movingEddies: false,
       ripples: [],
       splashes: [],
+    },
+
+    advanced: {
+      isAdvanced: false,
+      consecutiveNodeTime: 0,
+      lastNodeIndex: 0,
+      nodeSwitchCount: 0,
+      loadConcentration: 1,
+      recommendedNodeIndex: -1,
+      currentSurgeActive: false,
+      eddyResistance: 0,
     },
 
     tutorial: {
@@ -324,7 +336,7 @@
       {
         id: 4,
         name: 'Lock Gate Surge',
-        subtitle: 'Hydraulic lock gates cycle open and shut. Hold position with the Brake!',
+        subtitle: 'Hydraulic lock gates cycle open and shut. Distribute load across 4 winches & brake on surges!',
         startX: 755,
         berthMinX: 195,
         berthMaxX: 340,
@@ -333,6 +345,8 @@
         waveAmp: 14,
         pressureBuildRate: 29,
         eddiesActive: true,
+        movingEddies: true,
+        isAdvanced: true,
         capstanNodes: [
           { id: 'A', name: 'Pier Winch', x: 144, y: 318, radius: 27, power: 1.0, linkedTo: null },
           { id: 'B', name: 'Terrace Winch', x: 64, y: 290, radius: 25, power: 0.95, linkedTo: 0 },
@@ -347,15 +361,17 @@
       {
         id: 5,
         name: 'Tempest Mooring',
-        subtitle: 'Final Shift: heavy storm swells, twin hazards, and surging boiler pressure.',
-        startX: 770,
+        subtitle: 'Advanced Shift: balance load across 4 interconnected nodes, counter receding moon-tide eddies & steer a treacherous route.',
+        startX: 775,
         berthMinX: 195,
-        berthMaxX: 335,
-        currentSpeed: 34,
-        surgeAmp: 14,
-        waveAmp: 17,
-        pressureBuildRate: 33,
+        berthMaxX: 325,
+        currentSpeed: 32,
+        surgeAmp: 15,
+        waveAmp: 16,
+        pressureBuildRate: 34,
         eddiesActive: true,
+        movingEddies: true,
+        isAdvanced: true,
         capstanNodes: [
           { id: 'A', name: 'Pier Winch', x: 144, y: 318, radius: 27, power: 1.0, linkedTo: null },
           { id: 'B', name: 'Terrace Winch', x: 64, y: 290, radius: 25, power: 0.95, linkedTo: 0 },
@@ -363,9 +379,10 @@
           { id: 'D', name: 'Quay Winch', x: 84, y: 368, radius: 23, power: 1.05, linkedTo: 0 },
         ],
         obstacles: [
-          { type: 'gate', x: 445, y: 315, width: 22, height: 112, phase: 1.1, period: 4.8 },
-          { type: 'buoy', x: 605, y: 378, baseY: 378, radius: 19, phase: 2.0 },
-          { type: 'reef', x: 530, y: 428, baseY: 428, radius: 23, phase: 0 },
+          { type: 'buoy', x: 645, y: 378, baseY: 378, radius: 19, phase: 0.4 },
+          { type: 'reef', x: 545, y: 424, baseY: 424, radius: 23, phase: 0 },
+          { type: 'gate', x: 435, y: 315, width: 22, height: 112, phase: 1.1, period: 4.8 },
+          { type: 'reef', x: 355, y: 427, baseY: 427, radius: 21, phase: 0 },
         ],
       },
     ],
@@ -385,10 +402,23 @@
       GameState.water.currentSpeed = lvl.currentSpeed;
       GameState.water.surgeAmp = lvl.surgeAmp;
       GameState.water.waveAmp = lvl.waveAmp;
-      GameState.water.shiftAmp = Math.max(8, lvl.surgeAmp * 1.15);
+      GameState.water.shiftAmp = lvl.isAdvanced ? Math.max(12, lvl.surgeAmp * 1.25) : Math.max(8, lvl.surgeAmp * 1.15);
+      GameState.water.shiftFreq = lvl.isAdvanced ? 0.42 : 0.28;
       GameState.water.ripples = [];
       GameState.water.splashes = [];
-      WaterSystem.init(lvl.eddiesActive !== false);
+      WaterSystem.init(lvl.eddiesActive !== false, Boolean(lvl.movingEddies));
+
+      // Reset Advanced Stage load distribution metrics
+      GameState.advanced = {
+        isAdvanced: Boolean(lvl.isAdvanced),
+        consecutiveNodeTime: 0,
+        lastNodeIndex: 0,
+        nodeSwitchCount: 0,
+        loadConcentration: 1,
+        recommendedNodeIndex: -1,
+        currentSurgeActive: false,
+        eddyResistance: 0,
+      };
 
       // Reset Capstan Nodes
       GameState.capstans = lvl.capstanNodes.map((n, idx) => ({
@@ -587,7 +617,7 @@
   // 4. Water Simulation System (Dynamic Currents, Wave Momentum & Ripples)
   // =========================================================================
   const WaterSystem = {
-    init(eddiesActive = true) {
+    init(eddiesActive = true, movingEddies = false) {
       const w = GameState.water;
       const count = w.nodeCount;
       w.nodes = [];
@@ -611,10 +641,47 @@
       }
       w.ripples = [];
       w.eddiesActive = Boolean(eddiesActive);
+      w.movingEddies = Boolean(movingEddies);
       w.eddies = [
-        { x: 286, y: w.baseY + 14, radius: 42, strength: 16, dir: 1, active: w.eddiesActive },
-        { x: 548, y: w.baseY + 16, radius: 46, strength: 20, dir: -1, active: w.eddiesActive },
+        {
+          x: 286,
+          baseX: 286,
+          y: w.baseY + 14,
+          radius: 42,
+          strength: 16,
+          dir: 1,
+          active: w.eddiesActive,
+          moving: w.movingEddies,
+          driftSpeed: 28,
+          phase: 0.2,
+        },
+        {
+          x: 548,
+          baseX: 548,
+          y: w.baseY + 16,
+          radius: 46,
+          strength: 20,
+          dir: -1,
+          active: w.eddiesActive,
+          moving: w.movingEddies,
+          driftSpeed: 34,
+          phase: 2.1,
+        },
       ];
+      if (w.movingEddies) {
+        w.eddies.push({
+          x: 710,
+          baseX: 710,
+          y: w.baseY + 14,
+          radius: 44,
+          strength: 23,
+          dir: 1,
+          active: w.eddiesActive,
+          moving: true,
+          driftSpeed: 38,
+          phase: 4.0,
+        });
+      }
       w.currentVector = { x: w.currentSpeed, y: 0, magnitude: Math.abs(w.currentSpeed), dir: w.currentSpeed >= 0 ? 1 : -1 };
     },
 
@@ -751,6 +818,19 @@
         if (fp.x < 180) fp.x = 852;
       }
 
+      // Advance receding moon-tide eddies as moving channel hazards (Shifts 4-5)
+      if (w.eddiesActive && w.eddies && w.eddies.length) {
+        for (const ed of w.eddies) {
+          if (!ed.active || !ed.moving) continue;
+          ed.x += (ed.driftSpeed || 30) * dt;
+          if (ed.x > 825) ed.x = 225;
+          ed.y = this.getSurfaceY(ed.x) + 14;
+        }
+      }
+      if (GameState.advanced && GameState.advanced.isAdvanced) {
+        GameState.advanced.currentSurgeActive = w.currentVector.x > 30;
+      }
+
       // Expand water ripples
       for (let i = w.ripples.length - 1; i >= 0; i--) {
         const rp = w.ripples[i];
@@ -795,6 +875,14 @@
       GameState.input.pointerOnCapstan = false;
       SoundSystem.ratchetClick(1.25);
       TutorialSystem.recordNodeSwitch(idx);
+      if (GameState.advanced && GameState.advanced.isAdvanced && idx !== GameState.advanced.lastNodeIndex) {
+        GameState.advanced.lastNodeIndex = idx;
+        GameState.advanced.consecutiveNodeTime = 0;
+        GameState.advanced.nodeSwitchCount += 1;
+        if (GameState.advanced.recommendedNodeIndex === idx) {
+          GameState.advanced.recommendedNodeIndex = -1;
+        }
+      }
       this.refreshVisualStates();
     },
 
@@ -1417,7 +1505,9 @@
       const waveSlopeForce = waveSlope * 62;
       const relVx = currentVec.x - b.vx;
       const relVy = currentVec.y - b.vy;
-      const skinFriction = relVx * b.linearDrag;
+      const adv = GameState.advanced;
+      const eddyResistMult = adv && adv.isAdvanced ? 1 + (adv.eddyResistance || 0) : 1;
+      const skinFriction = relVx * b.linearDrag * eddyResistMult;
       const formDrag = relVx * Math.abs(relVx) * b.quadraticDrag;
       const hydrodynamicForceX = skinFriction + formDrag + waveSlopeForce;
       const hydrodynamicForceY = relVy * 0.45;
@@ -1518,10 +1608,24 @@
       if (pr.ventCooldown > 0) pr.ventCooldown = Math.max(0, pr.ventCooldown - dt);
 
       // Physical stress contributors:
-      // 1) Capstan resistance, 2) Chain tension + snags, 3) Barge weight/mass, 4) Seaward current
+      // 1) Capstan resistance, 2) Chain tension + snags, 3) Barge weight/mass, 4) Seaward current + moon-tide eddy resistance
+      const adv = GameState.advanced;
+      const selected = CapstanSystem.getSelected();
+      if (adv && adv.isAdvanced) {
+        if (inp.haul && selected && !selected.brakeEngaged) {
+          adv.consecutiveNodeTime += dt;
+        } else {
+          adv.consecutiveNodeTime = Math.max(0, adv.consecutiveNodeTime - dt * 1.4);
+        }
+        adv.loadConcentration = 1 + clamp((adv.consecutiveNodeTime - 1.2) * 0.3, 0, 0.75);
+      } else if (adv) {
+        adv.loadConcentration = 1;
+      }
+
       const cVec = WaterSystem.getCurrentVector(b.x, GameState.elapsedTime);
       const massFactor = b.mass / 2.2;
-      const currentStress = 0.8 + clamp(Math.max(0, cVec.x) / 36, 0, 0.75);
+      const eddyLoadFactor = adv && adv.eddyResistance ? adv.eddyResistance * 0.45 : 0;
+      const currentStress = 0.8 + clamp(Math.max(0, cVec.x) / 36, 0, 0.75) + eddyLoadFactor;
       const tensionStress = ch.tension * 1.15 + ch.snagCount * 0.06;
 
       let maxNodePressure = 0;
@@ -1533,10 +1637,11 @@
           ? (0.42 + Math.abs(cap.angularVelocity) * 0.04)
           : 0;
         const brakeStrain = cap.brakeEngaged ? ch.tension * 0.25 : 0;
+        const singleNodeHeatMult = isSel && adv && adv.isAdvanced ? adv.loadConcentration : 1;
 
         // Pressure increases from capstan resistance, chain tension, barge weight, and current
         const build =
-          (capstanResistance * (0.65 + tensionStress) + brakeStrain) *
+          (capstanResistance * (0.65 + tensionStress) * singleNodeHeatMult + brakeStrain) *
           massFactor *
           currentStress *
           lvl.pressureBuildRate;
@@ -1545,7 +1650,7 @@
         let cool = 6;
         if (!isSel) {
           // Redistributed offloaded nodes shed thermal/hydraulic load rapidly
-          cool = 22;
+          cool = adv && adv.isAdvanced ? 28 : 22;
         } else if (inp.slack && !cap.brakeEngaged) {
           // Releasing the ratchet pawl relieves pressure quickly
           cool = 26;
@@ -1586,10 +1691,24 @@
         if (cap.pressure > maxNodePressure) maxNodePressure = cap.pressure;
       }
 
-      const selected = CapstanSystem.getSelected();
       pr.value = selected ? selected.pressure : maxNodePressure;
       // Smooth mechanical needle damping
       pr.needleValue = lerp(pr.needleValue, pr.value, clamp(dt * 10, 0, 1));
+
+      // Recommend coolest standby capstan when active node heats past 58% on advanced stages
+      if (adv && adv.isAdvanced && nodes.length >= 4 && selected && selected.pressure >= 58) {
+        let bestIdx = -1;
+        let lowestP = 999;
+        for (let i = 0; i < nodes.length; i++) {
+          if (i !== selectedIdx && nodes[i].pressure < lowestP) {
+            lowestP = nodes[i].pressure;
+            bestIdx = i;
+          }
+        }
+        adv.recommendedNodeIndex = bestIdx;
+      } else if (adv) {
+        adv.recommendedNodeIndex = -1;
+      }
 
       // Warning animations and sounds when approaching critical limit (>= 60% warn, >= 82% critical)
       if (pr.value >= pr.warnMax || maxNodePressure >= pr.warnMax) {
@@ -1891,16 +2010,26 @@
 
       // 3. Barge vs. Tidepool Eddies (Circular vs. Rectangular interaction)
       const updatedRect = this.getBargeRect(b);
+      if (GameState.advanced) GameState.advanced.eddyResistance = 0;
       for (const eddy of GameState.water.eddies) {
         if (!eddy.active) continue;
         const eddyHit = this.circleVsRect({ x: eddy.x, y: eddy.y, r: eddy.radius }, updatedRect);
         if (eddyHit.hit) {
           cols.inEddy = true;
           cols.eddyStrength = eddy.strength;
-          cols.lastContactType = 'tidepool_eddy';
-          b.angularVel += eddy.dir * 0.28 * dt;
-          b.vx += eddy.dir * eddy.strength * 0.55 * dt;
-          b.vy += Math.sin(time * 5 + eddy.x) * 14 * dt;
+          cols.lastContactType = eddy.moving ? 'receding_moon_eddy' : 'tidepool_eddy';
+          const dragGain = eddy.moving ? 0.92 : 0.55;
+          b.angularVel += eddy.dir * (eddy.moving ? 0.42 : 0.28) * dt;
+          // Moving receding eddies push seaward strongly and raise mechanical drag resistance
+          b.vx += (eddy.moving ? Math.abs(eddy.strength) * dragGain : eddy.dir * eddy.strength * dragGain) * dt;
+          b.vy += Math.sin(time * 5 + eddy.x) * (eddy.moving ? 19 : 14) * dt;
+          if (GameState.advanced) {
+            GameState.advanced.eddyResistance = clamp(
+              GameState.advanced.eddyResistance + eddy.strength * 0.025,
+              0,
+              0.85
+            );
+          }
           if (Math.random() < 0.08) {
             WaterSystem.spawnRipple(eddy.x + (Math.random() - 0.5) * 20, eddy.y - 6, 22);
           }
@@ -3202,7 +3331,7 @@
         ctx.restore();
       }
 
-      // Tidepool Eddies (rotating seafoam swirl rings - active on Shifts 2-5 only)
+      // Tidepool Eddies (rotating seafoam swirl rings - active on Shifts 2-5; moving on Shifts 4-5)
       if (w.eddies && w.eddies.length && w.eddiesActive) {
         const eddyHit = GameState.collisions && GameState.collisions.inEddy;
         for (const ed of w.eddies) {
@@ -3210,16 +3339,30 @@
           ctx.save();
           ctx.translate(ed.x, ed.y);
           ctx.scale(1, 0.42);
-          ctx.rotate(t * 2.1 * ed.dir);
-          ctx.strokeStyle = eddyHit ? 'rgba(103, 232, 249, 0.72)' : 'rgba(186, 230, 253, 0.46)';
-          ctx.lineWidth = eddyHit ? 2.4 : 1.7;
-          for (let ring = 0; ring < 2; ring++) {
-            const rr = ed.radius * (0.48 + ring * 0.36);
+          ctx.rotate(t * (ed.moving ? 3.2 : 2.1) * ed.dir);
+          ctx.strokeStyle = eddyHit
+            ? 'rgba(251, 113, 133, 0.85)'
+            : ed.moving
+              ? 'rgba(196, 181, 253, 0.72)'
+              : 'rgba(186, 230, 253, 0.46)';
+          ctx.lineWidth = eddyHit ? 2.5 : ed.moving ? 2.1 : 1.7;
+          const rings = ed.moving ? 3 : 2;
+          for (let ring = 0; ring < rings; ring++) {
+            const rr = ed.radius * (0.36 + ring * 0.28);
             ctx.beginPath();
             ctx.arc(0, 0, rr, ring * 1.4, ring * 1.4 + Math.PI * 1.35);
             ctx.stroke();
           }
           ctx.restore();
+
+          if (ed.moving) {
+            ctx.save();
+            ctx.fillStyle = 'rgba(221, 214, 254, 0.78)';
+            ctx.font = '800 8px system-ui, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText('EDDY →', ed.x, ed.y - 16);
+            ctx.restore();
+          }
         }
       }
 
@@ -3241,18 +3384,20 @@
     drawCapstan(ctx) {
       const nodes = GameState.capstans.length ? GameState.capstans : [GameState.capstan];
       const t = GameState.elapsedTime;
+      const recIdx = GameState.advanced ? GameState.advanced.recommendedNodeIndex : -1;
       for (let i = 0; i < nodes.length; i++) {
         this.drawCapstanNode(
           ctx,
           nodes[i],
           i === GameState.selectedCapstanIndex,
           i === GameState.input.hoverCapstanIndex,
-          t
+          t,
+          i === recIdx
         );
       }
     },
 
-    drawCapstanNode(ctx, cap, isSelected, isHovered, t) {
+    drawCapstanNode(ctx, cap, isSelected, isHovered, t, isRecommended = false) {
       const r = cap.radius;
       const vState = cap.visualState || (isSelected ? 'selected' : 'inactive');
       const isOverload = vState === 'overload';
@@ -3260,6 +3405,24 @@
 
       ctx.save();
       ctx.translate(cap.x, cap.y);
+
+      // Recommended cool standby node beacon for load distribution (Advanced stages)
+      if (isRecommended && !isSelected) {
+        const pulse = 0.5 + 0.5 * Math.sin(t * 7);
+        ctx.save();
+        ctx.strokeStyle = `rgba(52, 211, 153, ${0.55 + 0.45 * pulse})`;
+        ctx.lineWidth = 2.4;
+        ctx.setLineDash([5, 4]);
+        ctx.beginPath();
+        ctx.arc(0, 0, r + 16, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = '#6ee7b7';
+        ctx.font = '800 8px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('COOL • TAB', 0, -r - 27);
+        ctx.restore();
+      }
 
       // Hover ring for mouse/pointer discoverability
       if (isHovered && !isSelected) {
@@ -3688,6 +3851,62 @@
       // Introductory Step-by-Step Tutorial Panel (Shift 1 only)
       this.drawTutorialCard(ctx, GameState.elapsedTime);
 
+      // Advanced 4-Node Load Balance & Moving Eddy HUD (Shifts 4-5)
+      this.drawAdvancedLoadHUD(ctx, GameState.elapsedTime);
+
+      ctx.restore();
+    },
+
+    drawAdvancedLoadHUD(ctx, t) {
+      const adv = GameState.advanced;
+      if (!adv || !adv.isAdvanced || GameState.capstans.length < 4) return;
+
+      const x = 16;
+      const y = 74;
+      const w = 336;
+      const h = 48;
+
+      ctx.save();
+      ctx.fillStyle = 'rgba(7, 16, 27, 0.78)';
+      ctx.fillRect(x, y, w, h);
+      ctx.strokeStyle = adv.recommendedNodeIndex !== -1
+        ? `rgba(251, 113, 133, ${0.45 + 0.4 * Math.sin(t * 6)})`
+        : 'rgba(148, 184, 218, 0.24)';
+      ctx.lineWidth = 1.4;
+      ctx.strokeRect(x, y, w, h);
+
+      ctx.fillStyle = '#e0a94f';
+      ctx.font = '800 9px system-ui, sans-serif';
+      ctx.textAlign = 'left';
+      const alertText = adv.recommendedNodeIndex !== -1
+        ? `⚡ OVERHEAT RISK • SWITCH NODE (${adv.recommendedNodeIndex + 1}) [TAB]`
+        : GameState.collisions.inEddy
+          ? '🌀 MOON-TIDE EDDY DRAG — VENT / COUNTER!'
+          : adv.currentSurgeActive
+            ? '⚠ TIDE SURGE — BRAKE OR REPOSITION!'
+            : '4-NODE RELAY LOAD BALANCE';
+      ctx.fillStyle = adv.recommendedNodeIndex !== -1 || GameState.collisions.inEddy ? '#fda4af' : '#e0a94f';
+      ctx.fillText(alertText, x + 10, y + 14);
+
+      // 4 mini load gauges for capstans A..D
+      let bx = x + 10;
+      const barW = 72;
+      for (let i = 0; i < GameState.capstans.length; i++) {
+        const cap = GameState.capstans[i];
+        const isSel = i === GameState.selectedCapstanIndex;
+        const pct = clamp(cap.pressure / 100, 0, 1);
+
+        ctx.fillStyle = isSel ? '#38bdf8' : '#94adc8';
+        ctx.font = '800 9px system-ui, sans-serif';
+        ctx.fillText(`${cap.id}${isSel ? '*' : ''}`, bx, y + 32);
+
+        ctx.fillStyle = '#0f172a';
+        ctx.fillRect(bx + 14, y + 25, barW - 18, 7);
+        ctx.fillStyle = pct >= 0.75 ? '#fb7185' : pct >= 0.5 ? '#fbbf24' : '#34d399';
+        ctx.fillRect(bx + 14, y + 25, (barW - 18) * pct, 7);
+
+        bx += barW + 8;
+      }
       ctx.restore();
     },
 
