@@ -123,9 +123,14 @@
 
     pressure: {
       value: 0, // 0..100
+      needleValue: 0, // smoothed gauge needle position
+      safeMax: 60,
+      warnMax: 85,
+      redline: 100,
       max: 100,
+      warningPulse: 0,
       overpressureTimer: 0,
-      overpressureLimit: 1.8,
+      overpressureLimit: 0.45,
       ventCooldown: 0,
       steamParticles: [],
     },
@@ -407,6 +412,8 @@
 
       // Reset Pressure
       GameState.pressure.value = 0;
+      GameState.pressure.needleValue = 0;
+      GameState.pressure.warningPulse = 0;
       GameState.pressure.overpressureTimer = 0;
       GameState.pressure.ventCooldown = 0;
       GameState.pressure.steamParticles = [];
@@ -1282,26 +1289,70 @@
       const pr = GameState.pressure;
       const lvl = LevelSystem.getCurrentLevel();
       const ch = GameState.chain;
+      const b = GameState.barge;
       const inp = GameState.input;
       const nodes = GameState.capstans.length ? GameState.capstans : [GameState.capstan];
       const selectedIdx = GameState.selectedCapstanIndex;
 
       if (pr.ventCooldown > 0) pr.ventCooldown = Math.max(0, pr.ventCooldown - dt);
 
+      // Physical stress contributors:
+      // 1) Capstan resistance, 2) Chain tension + snags, 3) Barge weight/mass, 4) Seaward current
+      const cVec = WaterSystem.getCurrentVector(b.x, GameState.elapsedTime);
+      const massFactor = b.mass / 2.2;
+      const currentStress = 0.8 + clamp(Math.max(0, cVec.x) / 36, 0, 0.75);
+      const tensionStress = ch.tension * 1.15 + ch.snagCount * 0.06;
+
       let maxNodePressure = 0;
       for (let i = 0; i < nodes.length; i++) {
         const cap = nodes[i];
         const isSel = i === selectedIdx;
-        const haulingLoad = isSel && inp.haul && !cap.brakeEngaged ? (0.45 + ch.tension * 1.1) : 0;
-        const brakeStrain = cap.brakeEngaged ? ch.tension * 0.35 : 0;
-        const build = (haulingLoad + brakeStrain) * lvl.pressureBuildRate;
-        const cool = isSel && inp.haul ? 3 : 14;
 
-        cap.pressure = clamp((cap.pressure || 0) + (build - cool) * dt, 0, pr.max);
+        const capstanResistance = isSel && inp.haul && !cap.brakeEngaged
+          ? (0.42 + Math.abs(cap.angularVelocity) * 0.04)
+          : 0;
+        const brakeStrain = cap.brakeEngaged ? ch.tension * 0.25 : 0;
+
+        // Pressure increases from capstan resistance, chain tension, barge weight, and current
+        const build =
+          (capstanResistance * (0.65 + tensionStress) + brakeStrain) *
+          massFactor *
+          currentStress *
+          lvl.pressureBuildRate;
+
+        // Pressure decreases when releasing the ratchet (Slack / pawl lifted), idling, or redistributing load to another node
+        let cool = 6;
+        if (!isSel) {
+          // Redistributed offloaded nodes shed thermal/hydraulic load rapidly
+          cool = 22;
+        } else if (inp.slack && !cap.brakeEngaged) {
+          // Releasing the ratchet pawl relieves pressure quickly
+          cool = 26;
+        } else if (!inp.haul) {
+          // Idle cooling when not actively cranking
+          cool = 15;
+        }
+
+        const rawPressure = (cap.pressure || 0) + (build - cool) * dt;
+
+        // End attempt immediately when pressure exceeds the critical redline (> 100%)
+        if (rawPressure > pr.redline) {
+          cap.pressure = pr.max;
+          pr.value = pr.max;
+          pr.needleValue = pr.max;
+          ch.snapped = true;
+          SoundSystem.ratchetClank();
+          PhysicsSystem.triggerShake(0.35, 8);
+          GameState.failReason = `Capstan ${cap.id} (${cap.name}) exceeded the critical redline pressure!`;
+          GameEngine.triggerGameOver();
+          return;
+        }
+
+        cap.pressure = clamp(rawPressure, 0, pr.max);
 
         // Active Pressure Vent on selected capstan
         if (isSel && inp.vent && cap.pressure > 2) {
-          cap.pressure = Math.max(0, cap.pressure - 54 * dt);
+          cap.pressure = Math.max(0, cap.pressure - 56 * dt);
           if (Math.random() < 0.45) {
             this.spawnSteam(cap.x - cap.radius - 6, cap.y - 16, 2);
           }
@@ -1311,40 +1362,29 @@
           }
         }
 
-        if (cap.pressure >= 99) {
-          cap.overpressureTimer = (cap.overpressureTimer || 0) + dt;
-          if (cap.overpressureTimer >= pr.overpressureLimit) {
-            ch.snapped = true;
-            GameState.failReason = `Capstan ${cap.id} (${cap.name}) overpressured and ruptured the chain!`;
-            GameEngine.triggerGameOver();
-            return;
-          }
-        } else {
-          cap.overpressureTimer = Math.max(0, (cap.overpressureTimer || 0) - dt * 1.4);
-        }
-
         if (cap.pressure > maxNodePressure) maxNodePressure = cap.pressure;
       }
 
       const selected = CapstanSystem.getSelected();
       pr.value = selected ? selected.pressure : maxNodePressure;
-      pr.overpressureTimer = selected ? selected.overpressureTimer : 0;
+      // Smooth mechanical needle damping
+      pr.needleValue = lerp(pr.needleValue, pr.value, clamp(dt * 10, 0, 1));
 
-      // Warning alarms & steam wisps for overloaded nodes
-      if (maxNodePressure >= 99) {
+      // Warning animations and sounds when approaching critical limit (>= 60% warn, >= 82% critical)
+      if (pr.value >= pr.warnMax || maxNodePressure >= pr.warnMax) {
+        pr.warningPulse = (pr.warningPulse + dt * 7.5) % (Math.PI * 2);
         this.alarmTimer += dt;
-        if (this.alarmTimer >= 0.28) {
+        const interval = maxNodePressure >= 94 ? 0.24 : 0.44;
+        if (this.alarmTimer >= interval) {
           this.alarmTimer = 0;
           SoundSystem.alarmBeep();
-          const hot = nodes.find((n) => n.pressure >= 99) || selected;
-          this.spawnSteam(hot.x - hot.radius - 6, hot.y - 16, 3);
+          const hot = nodes.find((n) => n.pressure >= pr.warnMax) || selected;
+          if (hot) this.spawnSteam(hot.x - hot.radius - 6, hot.y - 16, 2);
         }
-      } else if (maxNodePressure >= 78) {
-        this.alarmTimer += dt;
-        if (this.alarmTimer >= 0.55) {
-          this.alarmTimer = 0;
-          SoundSystem.alarmBeep();
-        }
+      } else if (pr.value >= pr.safeMax) {
+        pr.warningPulse = (pr.warningPulse + dt * 3.5) % (Math.PI * 2);
+      } else {
+        pr.warningPulse = 0;
       }
 
       CapstanSystem.refreshVisualStates();
@@ -3115,29 +3155,173 @@
       ctx.fillStyle = cVec.x > 26 ? '#fbbf24' : cVec.x < -5 ? '#34d399' : '#38bdf8';
       ctx.fillRect(28, 56, 140 * barPct, 4);
 
-      // Top-right Pressure & Chain Tension Gauges
+      // Prominent Central Mechanical Pressure Gauge
+      this.drawCentralPressureGauge(ctx, LOGICAL_WIDTH * 0.5, 68, 52);
+
+      // Top-right Chain Tension & Node Load Panel
       const gx = LOGICAL_WIDTH - 246;
-      ctx.fillStyle = 'rgba(7, 16, 27, 0.65)';
+      ctx.fillStyle = 'rgba(7, 16, 27, 0.72)';
       ctx.fillRect(gx, 14, 230, 54);
-      ctx.strokeStyle = 'rgba(148, 184, 218, 0.2)';
+      ctx.strokeStyle = 'rgba(148, 184, 218, 0.22)';
       ctx.strokeRect(gx, 14, 230, 54);
 
-      // Pressure bar
-      ctx.fillStyle = '#94adc8';
-      ctx.font = '700 10px system-ui, sans-serif';
-      ctx.fillText(`PRESSURE ${Math.round(pr.value)}%`, gx + 12, 30);
-      ctx.fillStyle = '#0f172a';
-      ctx.fillRect(gx + 106, 22, 112, 9);
-      ctx.fillStyle = pr.value > 80 ? '#fb7185' : pr.value > 55 ? '#fbbf24' : '#38bdf8';
-      ctx.fillRect(gx + 106, 22, 112 * (pr.value / 100), 9);
+      const selCap = CapstanSystem.getSelected();
+      ctx.fillStyle = '#e0a94f';
+      ctx.font = '800 10px system-ui, sans-serif';
+      ctx.fillText(`NODE ${selCap.id}: ${selCap.name.toUpperCase()}`, gx + 12, 30);
 
       // Chain tension bar
       ctx.fillStyle = '#94adc8';
+      ctx.font = '700 10px system-ui, sans-serif';
       ctx.fillText(`TENSION ${Math.round(ch.tension * 100)}%`, gx + 12, 53);
       ctx.fillStyle = '#0f172a';
       ctx.fillRect(gx + 106, 45, 112, 9);
       ctx.fillStyle = ch.tension > 0.78 ? '#fb7185' : '#34d399';
       ctx.fillRect(gx + 106, 45, 112 * ch.tension, 9);
+
+      ctx.restore();
+    },
+
+    drawCentralPressureGauge(ctx, cx, cy, r) {
+      const pr = GameState.pressure;
+      const val = clamp(pr.value, 0, 100);
+      const needleVal = clamp(pr.needleValue, 0, 100);
+      const isCrit = val >= pr.warnMax;
+      const isWarn = val >= pr.safeMax && !isCrit;
+      const pulse = isCrit ? 0.5 + 0.5 * Math.sin(pr.warningPulse) : isWarn ? 0.4 + 0.35 * Math.sin(pr.warningPulse) : 0;
+
+      const startA = Math.PI * 0.75; // 135 deg
+      const sweep = Math.PI * 1.5;   // 270 deg
+      const valToAngle = (v) => startA + (clamp(v, 0, 100) / 100) * sweep;
+
+      ctx.save();
+      ctx.translate(cx, cy);
+
+      // Pulsing critical warning halo behind dial
+      if (isCrit || isWarn) {
+        ctx.fillStyle = isCrit
+          ? `rgba(251, 113, 133, ${0.32 * pulse})`
+          : `rgba(251, 191, 36, ${0.2 * pulse})`;
+        ctx.beginPath();
+        ctx.arc(0, 0, r + 13, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Mechanical brass mounting bracket & gauge feed pipe
+      ctx.fillStyle = '#334155';
+      ctx.fillRect(-10, r - 4, 20, 14);
+      ctx.fillStyle = '#e0a94f';
+      ctx.fillRect(-14, r + 6, 28, 5);
+
+      // Outer brushed-brass bezel
+      const bezelGrad = ctx.createLinearGradient(-r, -r, r, r);
+      bezelGrad.addColorStop(0, '#f3d08a');
+      bezelGrad.addColorStop(0.5, '#b87b28');
+      bezelGrad.addColorStop(1, '#784c14');
+      ctx.fillStyle = bezelGrad;
+      ctx.beginPath();
+      ctx.arc(0, 0, r + 6, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Bezel rivets
+      ctx.fillStyle = '#fef3c7';
+      for (let i = 0; i < 6; i++) {
+        const a = (Math.PI * 2 * i) / 6;
+        ctx.beginPath();
+        ctx.arc(Math.cos(a) * (r + 3), Math.sin(a) * (r + 3), 1.4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Dial face
+      ctx.fillStyle = '#091322';
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = isCrit ? '#fb7185' : '#1e3a5f';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      // 1. Safe Operating Range Arc (0% - 60%)
+      ctx.lineWidth = 7;
+      ctx.lineCap = 'butt';
+      ctx.strokeStyle = '#34d399';
+      ctx.beginPath();
+      ctx.arc(0, 0, r - 9, valToAngle(0), valToAngle(pr.safeMax));
+      ctx.stroke();
+
+      // 2. Warning Zone Arc (60% - 85%)
+      ctx.strokeStyle = '#fbbf24';
+      ctx.beginPath();
+      ctx.arc(0, 0, r - 9, valToAngle(pr.safeMax), valToAngle(pr.warnMax));
+      ctx.stroke();
+
+      // 3. Critical Redline Zone Arc (85% - 100%)
+      ctx.strokeStyle = isCrit && pulse > 0.5 ? '#fda4af' : '#fb7185';
+      ctx.beginPath();
+      ctx.arc(0, 0, r - 9, valToAngle(pr.warnMax), valToAngle(100));
+      ctx.stroke();
+
+      // Calibrated dial tick marks
+      for (let t = 0; t <= 100; t += 10) {
+        const a = valToAngle(t);
+        const major = t % 20 === 0;
+        const rIn = r - (major ? 18 : 14);
+        const rOut = r - 5;
+        ctx.strokeStyle = t >= pr.warnMax ? '#fda4af' : '#cbd5e1';
+        ctx.lineWidth = major ? 1.8 : 1;
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(a) * rIn, Math.sin(a) * rIn);
+        ctx.lineTo(Math.cos(a) * rOut, Math.sin(a) * rOut);
+        ctx.stroke();
+      }
+
+      // Dial labels
+      ctx.fillStyle = '#94adc8';
+      ctx.font = '800 8px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('PRESSURE', 0, -r * 0.34);
+
+      // Status LED & Zone Label
+      const statusText = isCrit ? 'REDLINE!' : isWarn ? 'WARNING' : 'SAFE';
+      const statusColor = isCrit ? '#fb7185' : isWarn ? '#fbbf24' : '#34d399';
+      ctx.fillStyle = statusColor;
+      ctx.font = '900 9px system-ui, sans-serif';
+      ctx.fillText(statusText, 0, r * 0.44);
+
+      // Numeric readout box
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = '800 12px monospace';
+      ctx.fillText(`${Math.round(val)}%`, 0, r * 0.72);
+
+      // Animated Mechanical Needle (with subtle tremble when approaching critical redline)
+      const jitter = isCrit ? Math.sin(GameState.elapsedTime * 55) * 0.045 : isWarn ? Math.sin(GameState.elapsedTime * 32) * 0.015 : 0;
+      const needleA = valToAngle(needleVal) + jitter;
+      ctx.save();
+      ctx.rotate(needleA);
+      ctx.fillStyle = isCrit ? '#fb7185' : '#fef08a';
+      ctx.beginPath();
+      ctx.moveTo(-8, -2.2);
+      ctx.lineTo(r - 12, 0);
+      ctx.lineTo(-8, 2.2);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+
+      // Center brass pivot cap
+      ctx.fillStyle = '#e0a94f';
+      ctx.beginPath();
+      ctx.arc(0, 0, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#0f172a';
+      ctx.beginPath();
+      ctx.arc(0, 0, 2, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Glass reflection highlight
+      ctx.fillStyle = 'rgba(224, 242, 254, 0.08)';
+      ctx.beginPath();
+      ctx.arc(-r * 0.18, -r * 0.22, r * 0.65, Math.PI * 0.9, Math.PI * 1.85);
+      ctx.fill();
 
       ctx.restore();
     },
