@@ -961,119 +961,551 @@
   };
 
   // =========================================================================
-  // 11. Rendering System (Fixed 960x600 Logical Canvas)
+  // 11. Rendering System (Layered Sheltered Cove & Tidepool, Fixed 960x600)
   // =========================================================================
   const Renderer = {
     render(ctx) {
+      const t = GameState.elapsedTime;
       ctx.save();
       ctx.clearRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
 
       // Camera shake
-      if (GameState.elapsedTime < GameState.camera.shakeTime) {
+      if (t < GameState.camera.shakeTime) {
         const mag = GameState.camera.shakeMag;
         ctx.translate((Math.random() - 0.5) * mag * 2, (Math.random() - 0.5) * mag * 2);
       }
 
-      this.drawSkyAndBackdrop(ctx);
-      this.drawDockAndBerth(ctx);
+      // Layer 1: Atmospheric sky, volumetric sunbeams & distant cove headlands
+      this.drawSkyAndBackdrop(ctx, t);
+
+      // Layer 2: Cove seabed, shallow sand floor & submerged rock formations
+      this.drawSeabedAndSubmergedRocks(ctx, t);
+
+      // Layer 3: Water reflections (sun/moon path, lantern, cliffs, pier, barge)
+      this.drawWaterReflections(ctx, t);
+
+      // Layer 4: Rocky coastal boundaries, wet shelves, small tidepools & shoreline
+      this.drawCoastalBoundaries(ctx, t);
+
+      // Layer 5: Designated barge docking location & timber/masonry pier
+      this.drawDockAndBerth(ctx, t);
+
+      // Layer 6: Midground lock gates, barge, chain & dynamic translucent water
       this.drawObstaclesBack(ctx);
       this.drawBarge(ctx);
       this.drawChain(ctx);
-      this.drawWater(ctx);
-      this.drawObstaclesFront(ctx);
+      this.drawWater(ctx, t);
+      this.drawObstaclesFront(ctx, t);
       this.drawCapstan(ctx);
       this.drawSteamAndSplashes(ctx);
+
+      // Layer 7: Foreground rock silhouettes, atmospheric lighting & canvas HUD
+      this.drawAtmosphericOverlay(ctx, t);
       this.drawCanvasHUD(ctx);
 
       ctx.restore();
     },
 
-    drawSkyAndBackdrop(ctx) {
-      const sky = ctx.createLinearGradient(0, 0, 0, GameState.water.baseY + 20);
-      sky.addColorStop(0, '#071324');
-      sky.addColorStop(0.55, '#10263f');
-      sky.addColorStop(1, '#1a3b58');
+    drawSkyAndBackdrop(ctx, t) {
+      // Twilight-to-dawn sheltered cove sky
+      const sky = ctx.createLinearGradient(0, 0, 0, GameState.water.baseY + 25);
+      sky.addColorStop(0, '#071426');
+      sky.addColorStop(0.45, '#112c46');
+      sky.addColorStop(0.78, '#1e4a63');
+      sky.addColorStop(1, '#3b6a72');
       ctx.fillStyle = sky;
       ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
 
-      // Distant moon & harbor haze
+      // Warm horizon sun/moon atmospheric glow over cove opening
+      const sunX = 720;
+      const sunY = 235;
+      const sunGlow = ctx.createRadialGradient(sunX, sunY, 14, sunX, sunY, 270);
+      sunGlow.addColorStop(0, 'rgba(253, 230, 138, 0.45)');
+      sunGlow.addColorStop(0.32, 'rgba(245, 158, 11, 0.18)');
+      sunGlow.addColorStop(0.7, 'rgba(56, 189, 248, 0.08)');
+      sunGlow.addColorStop(1, 'rgba(16, 44, 70, 0)');
+      ctx.fillStyle = sunGlow;
+      ctx.fillRect(0, 0, LOGICAL_WIDTH, GameState.water.baseY + 40);
+
+      // Soft celestial disc peeking above the distant headland
+      ctx.fillStyle = 'rgba(254, 243, 199, 0.85)';
+      ctx.beginPath();
+      ctx.arc(sunX, sunY - 45, 22, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Volumetric diagonal light shafts across the cove
       ctx.save();
-      ctx.fillStyle = 'rgba(224, 242, 254, 0.14)';
-      ctx.beginPath();
-      ctx.arc(780, 108, 54, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#e0f2fe';
-      ctx.beginPath();
-      ctx.arc(780, 108, 22, 0, Math.PI * 2);
-      ctx.fill();
+      for (let i = 0; i < 3; i++) {
+        const bx = 540 + i * 115 + Math.sin(t * 0.25 + i) * 8;
+        const beamGrad = ctx.createLinearGradient(bx + 80, 70, bx - 90, GameState.water.baseY + 30);
+        beamGrad.addColorStop(0, 'rgba(253, 230, 138, 0.09)');
+        beamGrad.addColorStop(1, 'rgba(253, 230, 138, 0)');
+        ctx.fillStyle = beamGrad;
+        ctx.beginPath();
+        ctx.moveTo(bx + 60, 40);
+        ctx.lineTo(bx + 125, 40);
+        ctx.lineTo(bx - 40, GameState.water.baseY + 35);
+        ctx.lineTo(bx - 125, GameState.water.baseY + 35);
+        ctx.closePath();
+        ctx.fill();
+      }
       ctx.restore();
 
-      // Distant port crane / warehouse silhouettes
-      ctx.fillStyle = '#0c1d31';
-      ctx.fillRect(280, 260, 75, 130);
-      ctx.fillRect(380, 290, 95, 100);
-      ctx.fillRect(640, 315, 65, 75);
-      ctx.fillRect(830, 275, 85, 115);
-
-      // Lighthouse silhouette on far right
-      ctx.fillStyle = '#0e2238';
+      // Far misty cove cliffs (depth layer 1)
+      ctx.fillStyle = '#143047';
       ctx.beginPath();
-      ctx.moveTo(895, 390);
-      ctx.lineTo(906, 225);
-      ctx.lineTo(924, 225);
-      ctx.lineTo(935, 390);
+      ctx.moveTo(0, 390);
+      ctx.lineTo(0, 210);
+      ctx.lineTo(95, 195);
+      ctx.lineTo(185, 235);
+      ctx.lineTo(270, 275);
+      ctx.lineTo(395, 325);
+      ctx.lineTo(520, 345);
+      ctx.lineTo(645, 340);
+      ctx.lineTo(775, 295);
+      ctx.lineTo(875, 240);
+      ctx.lineTo(960, 215);
+      ctx.lineTo(960, 390);
       ctx.closePath();
       ctx.fill();
-      ctx.fillStyle = 'rgba(251, 191, 36, 0.75)';
+
+      // Distant sea stack & lighthouse silhouette on outer cove point
+      ctx.fillStyle = '#0e2236';
       ctx.beginPath();
-      ctx.arc(915, 222, 6, 0, Math.PI * 2);
+      ctx.moveTo(790, 355);
+      ctx.lineTo(815, 250);
+      ctx.lineTo(860, 225);
+      ctx.lineTo(960, 195);
+      ctx.lineTo(960, 390);
+      ctx.lineTo(770, 390);
+      ctx.closePath();
       ctx.fill();
+
+      // Tiny cove beacon light on distant bluff
+      const beaconPulse = 0.65 + 0.35 * Math.sin(t * 2.4);
+      ctx.fillStyle = `rgba(251, 191, 36, ${0.4 * beaconPulse})`;
+      ctx.beginPath();
+      ctx.arc(858, 220, 14, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#fef08a';
+      ctx.beginPath();
+      ctx.arc(858, 220, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Soft atmospheric cove mist hugging the distant waterline
+      const mistGrad = ctx.createLinearGradient(0, 315, 0, 395);
+      mistGrad.addColorStop(0, 'rgba(186, 230, 253, 0)');
+      mistGrad.addColorStop(1, 'rgba(186, 230, 253, 0.14)');
+      ctx.fillStyle = mistGrad;
+      ctx.fillRect(0, 315, LOGICAL_WIDTH, 80);
+
+      // Gentle drifting seabirds
+      ctx.strokeStyle = 'rgba(226, 232, 240, 0.45)';
+      ctx.lineWidth = 1.4;
+      for (let i = 0; i < 3; i++) {
+        const bx = ((520 + i * 48 + t * 10) % 720) + 140;
+        const by = 128 + i * 16 + Math.sin(t * 2.2 + i) * 4;
+        ctx.beginPath();
+        ctx.moveTo(bx - 7, by + 2);
+        ctx.quadraticCurveTo(bx - 3, by - 3, bx, by);
+        ctx.quadraticCurveTo(bx + 3, by - 3, bx + 7, by + 2);
+        ctx.stroke();
+      }
     },
 
-    drawDockAndBerth(ctx) {
-      const b = GameState.barge;
-      // Masonry dock platform on the left
-      const dockGrad = ctx.createLinearGradient(0, 325, 0, 600);
-      dockGrad.addColorStop(0, '#2a394b');
-      dockGrad.addColorStop(1, '#131d2a');
-      ctx.fillStyle = dockGrad;
-      ctx.fillRect(0, 336, 165, 264);
+    drawSeabedAndSubmergedRocks(ctx, t) {
+      // Shallow sandy-pebble cove floor visible beneath translucent water
+      const bedGrad = ctx.createLinearGradient(0, 410, 0, LOGICAL_HEIGHT);
+      bedGrad.addColorStop(0, '#134e5e');
+      bedGrad.addColorStop(0.45, '#194552');
+      bedGrad.addColorStop(1, '#1c2b36');
+      ctx.fillStyle = bedGrad;
+      ctx.fillRect(0, 380, LOGICAL_WIDTH, LOGICAL_HEIGHT - 380);
 
-      // Dock coping stones
-      ctx.fillStyle = '#42566e';
-      ctx.fillRect(0, 330, 172, 14);
+      // Sloping sandy shallow shelf
+      ctx.fillStyle = '#2d4b52';
+      ctx.beginPath();
+      ctx.moveTo(0, 475);
+      ctx.quadraticCurveTo(210, 505, 440, 520);
+      ctx.quadraticCurveTo(700, 530, 960, 495);
+      ctx.lineTo(960, LOGICAL_HEIGHT);
+      ctx.lineTo(0, LOGICAL_HEIGHT);
+      ctx.closePath();
+      ctx.fill();
 
-      // Dock pilings
-      ctx.fillStyle = '#1b2634';
-      for (let x = 22; x <= 145; x += 40) {
-        ctx.fillRect(x, 344, 12, 256);
+      // Lighter sand patches & shoreline pebbles on shallow bed
+      ctx.fillStyle = 'rgba(167, 196, 181, 0.16)';
+      ctx.beginPath();
+      ctx.ellipse(310, 545, 130, 26, 0, 0, Math.PI * 2);
+      ctx.ellipse(620, 558, 160, 24, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Submerged rock formations (layered background boulders beneath water)
+      const formations = [
+        { x: 245, y: 518, w: 68, h: 42, c: '#1b3544' },
+        { x: 375, y: 535, w: 84, h: 48, c: '#162d3b' },
+        { x: 515, y: 525, w: 74, h: 44, c: '#1a3644' },
+        { x: 685, y: 536, w: 92, h: 52, c: '#152b38' },
+        { x: 825, y: 505, w: 88, h: 56, c: '#1a3240' },
+      ];
+      for (const f of formations) {
+        ctx.fillStyle = f.c;
+        ctx.beginPath();
+        ctx.moveTo(f.x - f.w, f.y + f.h);
+        ctx.lineTo(f.x - f.w * 0.65, f.y - f.h * 0.2);
+        ctx.lineTo(f.x - f.w * 0.15, f.y - f.h * 0.6);
+        ctx.lineTo(f.x + f.w * 0.45, f.y - f.h * 0.35);
+        ctx.lineTo(f.x + f.w, f.y + f.h);
+        ctx.closePath();
+        ctx.fill();
+
+        // Top sunlit caustic edge on submerged rock
+        ctx.strokeStyle = 'rgba(94, 234, 212, 0.18)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(f.x - f.w * 0.6, f.y - f.h * 0.18);
+        ctx.lineTo(f.x - f.w * 0.15, f.y - f.h * 0.58);
+        ctx.lineTo(f.x + f.w * 0.42, f.y - f.h * 0.34);
+        ctx.stroke();
+
+        // Swaying underwater kelp ribbons anchored to rock formation
+        ctx.strokeStyle = 'rgba(20, 184, 166, 0.38)';
+        ctx.lineWidth = 3;
+        for (let k = -1; k <= 1; k += 2) {
+          const kx = f.x + k * 22;
+          const ky = f.y - f.h * 0.25;
+          const sway = Math.sin(t * 1.9 + kx * 0.05) * 10;
+          ctx.beginPath();
+          ctx.moveTo(kx, ky);
+          ctx.quadraticCurveTo(kx + sway, ky - 28, kx + sway * 1.2, ky - 52);
+          ctx.stroke();
+        }
       }
 
-      // Berth Target Zone highlight on water surface
-      const berthW = b.berthMaxX - b.berthMinX;
-      const inBerth = b.x >= b.berthMinX && b.x <= b.berthMaxX;
+      // Shimmering underwater caustic ribbons
       ctx.save();
-      ctx.fillStyle = inBerth ? 'rgba(52, 211, 153, 0.14)' : 'rgba(56, 189, 248, 0.08)';
-      ctx.fillRect(b.berthMinX - 45, 290, berthW + 90, 105);
+      ctx.strokeStyle = 'rgba(103, 232, 249, 0.12)';
+      ctx.lineWidth = 2.5;
+      for (let i = 0; i < 7; i++) {
+        const cx = 210 + i * 105 + Math.sin(t * 1.4 + i) * 18;
+        const cy = 485 + (i % 2) * 32;
+        ctx.beginPath();
+        ctx.moveTo(cx - 28, cy);
+        ctx.quadraticCurveTo(cx, cy - 8 + Math.cos(t * 2 + i) * 4, cx + 28, cy);
+        ctx.stroke();
+      }
+      ctx.restore();
+    },
 
-      ctx.strokeStyle = inBerth ? '#34d399' : 'rgba(56, 189, 248, 0.55)';
+    drawWaterReflections(ctx, t) {
+      const baseY = GameState.water.baseY;
+      const b = GameState.barge;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, baseY - 10, LOGICAL_WIDTH, LOGICAL_HEIGHT - baseY + 10);
+      ctx.clip();
+
+      // Sun/horizon shimmer column on the water
+      for (let row = 0; row < 12; row++) {
+        const ry = baseY + 10 + row * 12;
+        const rw = 54 - row * 3 + Math.sin(t * 3 + row) * 10;
+        const rx = 720 + Math.sin(t * 2.1 + row * 0.8) * 14;
+        ctx.fillStyle = `rgba(253, 230, 138, ${0.18 - row * 0.012})`;
+        ctx.fillRect(rx - rw * 0.5, ry, rw, 4);
+      }
+
+      // Warm pier lantern reflection on the water
+      for (let row = 0; row < 9; row++) {
+        const ry = baseY + 8 + row * 11;
+        const rw = 26 - row * 1.6 + Math.cos(t * 3.4 + row) * 5;
+        const rx = 152 + Math.sin(t * 2.8 + row) * 6;
+        ctx.fillStyle = `rgba(251, 191, 36, ${0.22 - row * 0.02})`;
+        ctx.fillRect(rx - rw * 0.5, ry, rw, 3.5);
+      }
+
+      // Inverted shimmering barge silhouette reflection
+      ctx.save();
+      ctx.translate(b.x, baseY + (baseY - b.y) + 26);
+      ctx.scale(1, -0.58);
+      ctx.rotate(-b.angle);
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.28)';
+      ctx.fillRect(-b.width * 0.48, -b.height * 0.5, b.width * 0.96, b.height);
+      ctx.restore();
+
+      ctx.restore();
+    },
+
+    drawCoastalBoundaries(ctx, t) {
+      // --- LEFT ROCKY COVE BOUNDARY & TIDEPOOL SHELF ---
+      const leftCliffGrad = ctx.createLinearGradient(0, 260, 195, 595);
+      leftCliffGrad.addColorStop(0, '#3a4959');
+      leftCliffGrad.addColorStop(0.55, '#263342');
+      leftCliffGrad.addColorStop(1, '#141e29');
+      ctx.fillStyle = leftCliffGrad;
+      ctx.beginPath();
+      ctx.moveTo(0, 255);
+      ctx.lineTo(54, 268);
+      ctx.lineTo(95, 296);
+      ctx.lineTo(148, 326);
+      ctx.lineTo(175, 362);
+      ctx.lineTo(188, 412);
+      ctx.lineTo(196, 488);
+      ctx.lineTo(176, 600);
+      ctx.lineTo(0, 600);
+      ctx.closePath();
+      ctx.fill();
+
+      // Rock facet highlights on upper dry rock
+      ctx.fillStyle = 'rgba(148, 163, 184, 0.16)';
+      ctx.beginPath();
+      ctx.moveTo(0, 255);
+      ctx.lineTo(54, 268);
+      ctx.lineTo(86, 305);
+      ctx.lineTo(24, 324);
+      ctx.lineTo(0, 310);
+      ctx.closePath();
+      ctx.fill();
+
+      // Wet dark tidal sheen zone along waterline (y: 356..435)
+      ctx.fillStyle = 'rgba(8, 22, 34, 0.56)';
+      ctx.beginPath();
+      ctx.moveTo(0, 365);
+      ctx.lineTo(174, 362);
+      ctx.lineTo(190, 422);
+      ctx.lineTo(0, 430);
+      ctx.closePath();
+      ctx.fill();
+
+      // Specular wet surface highlights near lapping water
+      ctx.strokeStyle = 'rgba(125, 211, 252, 0.35)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(14, 376);
+      ctx.lineTo(70, 374);
+      ctx.moveTo(128, 370);
+      ctx.lineTo(172, 378);
+      ctx.stroke();
+
+      // Small Rocky Tidepools carved into the left stepped shelf
+      this.drawTidepool(ctx, 56, 362, 30, 10, t);
+      this.drawTidepool(ctx, 118, 382, 24, 8, t + 1.2);
+
+      // Shoreline moss/seaweed & pebbles on left shelf
+      this.drawShorelineDetails(ctx, 28, 340, t);
+      this.drawShorelineDetails(ctx, 96, 336, t + 0.8);
+
+      // --- RIGHT ROCKY HEADLAND BOUNDARY & SHORELINE ---
+      const rightGrad = ctx.createLinearGradient(835, 345, 960, 600);
+      rightGrad.addColorStop(0, '#334152');
+      rightGrad.addColorStop(0.55, '#202c3a');
+      rightGrad.addColorStop(1, '#101923');
+      ctx.fillStyle = rightGrad;
+      ctx.beginPath();
+      ctx.moveTo(960, 338);
+      ctx.lineTo(908, 355);
+      ctx.lineTo(874, 384);
+      ctx.lineTo(848, 432);
+      ctx.lineTo(836, 515);
+      ctx.lineTo(842, 600);
+      ctx.lineTo(960, 600);
+      ctx.closePath();
+      ctx.fill();
+
+      // Wet tidal rock sheen on right cove wall
+      ctx.fillStyle = 'rgba(8, 22, 34, 0.5)';
+      ctx.beginPath();
+      ctx.moveTo(960, 372);
+      ctx.lineTo(886, 376);
+      ctx.lineTo(852, 434);
+      ctx.lineTo(960, 442);
+      ctx.closePath();
+      ctx.fill();
+
+      // Small tidepool tucked into right rock shelf
+      this.drawTidepool(ctx, 912, 392, 26, 8, t + 2.1);
+
+      // Swaying sea grass tufts & barnacle dots on right shore
+      this.drawShorelineDetails(ctx, 916, 355, t + 1.5);
+    },
+
+    drawTidepool(ctx, x, y, rx, ry, t) {
+      ctx.save();
+      // Recessed stone rim
+      ctx.fillStyle = '#111b27';
+      ctx.beginPath();
+      ctx.ellipse(x, y, rx + 4, ry + 3, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Shimmering turquoise pool water
+      const poolGrad = ctx.createRadialGradient(x - 4, y - 2, 2, x, y, rx);
+      poolGrad.addColorStop(0, '#38bdf8');
+      poolGrad.addColorStop(0.55, '#0e7490');
+      poolGrad.addColorStop(1, '#083344');
+      ctx.fillStyle = poolGrad;
+      ctx.beginPath();
+      ctx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Tiny starfish / sea-anemone color speck & pebble inside pool
+      ctx.fillStyle = '#fb7185';
+      ctx.beginPath();
+      ctx.arc(x - rx * 0.35, y + 1, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#94a3b8';
+      ctx.beginPath();
+      ctx.arc(x + rx * 0.28, y + 2, 2.4, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Animated water ripple highlight on tidepool surface
+      const shimmer = 0.4 + 0.45 * Math.sin(t * 2.8);
+      ctx.strokeStyle = `rgba(224, 242, 254, ${shimmer})`;
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.ellipse(x - 2, y - 1, rx * 0.62, ry * 0.45, 0, Math.PI * 1.1, Math.PI * 1.85);
+      ctx.stroke();
+      ctx.restore();
+    },
+
+    drawShorelineDetails(ctx, x, y, t) {
+      ctx.save();
+      // Moss / algae patch
+      ctx.fillStyle = 'rgba(52, 211, 153, 0.28)';
+      ctx.beginPath();
+      ctx.ellipse(x, y + 4, 14, 4, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Coastal grass blades swaying in cove breeze
+      ctx.strokeStyle = '#34d399';
+      ctx.lineWidth = 1.6;
+      for (let i = -2; i <= 2; i++) {
+        const sway = Math.sin(t * 2.1 + i * 0.6) * 3.5;
+        ctx.beginPath();
+        ctx.moveTo(x + i * 4, y + 2);
+        ctx.quadraticCurveTo(x + i * 4 + sway * 0.5, y - 8, x + i * 5 + sway, y - 15 - (i % 2) * 4);
+        ctx.stroke();
+      }
+
+      // Coastal pebbles
+      ctx.fillStyle = '#64748b';
+      ctx.beginPath();
+      ctx.arc(x + 16, y + 6, 3, 0, Math.PI * 2);
+      ctx.arc(x + 22, y + 8, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    },
+
+    drawDockAndBerth(ctx, t) {
+      const b = GameState.barge;
+
+      // Timber & stone pier deck anchored to left coastal rock (x: 0..170)
+      // Underwater wooden support pilings
+      ctx.fillStyle = '#3e2a1d';
+      for (const px of [36, 86, 134, 158]) {
+        ctx.fillRect(px, 336, 11, 215);
+        // Dark wet rot/tide mark near water level
+        ctx.fillStyle = '#1f150f';
+        ctx.fillRect(px, 368, 11, 56);
+        ctx.fillStyle = '#3e2a1d';
+      }
+
+      // Cross-bracing pier beams
+      ctx.strokeStyle = '#4a3222';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(41, 355);
+      ctx.lineTo(138, 395);
+      ctx.moveTo(138, 355);
+      ctx.lineTo(41, 395);
+      ctx.stroke();
+
+      // Pier deck timber planking
+      const deckGrad = ctx.createLinearGradient(0, 326, 0, 344);
+      deckGrad.addColorStop(0, '#78553a');
+      deckGrad.addColorStop(1, '#4b3322');
+      ctx.fillStyle = deckGrad;
+      ctx.fillRect(0, 326, 172, 16);
+
+      // Dock coping edge & plank lines
+      ctx.fillStyle = '#9c714e';
+      ctx.fillRect(0, 325, 174, 4);
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.45)';
+      ctx.lineWidth = 1;
+      for (let px = 18; px < 170; px += 18) {
+        ctx.beginPath();
+        ctx.moveTo(px, 326);
+        ctx.lineTo(px, 342);
+        ctx.stroke();
+      }
+
+      // Rubber dock bumper fenders along the berthing face (x = 166)
+      ctx.fillStyle = '#1e293b';
+      ctx.fillRect(164, 344, 7, 26);
+      ctx.fillRect(164, 378, 7, 24);
+
+      // Pier Lantern Post casting warm amber cove light
+      ctx.fillStyle = '#334155';
+      ctx.fillRect(148, 266, 5, 60);
+      ctx.fillRect(148, 266, 16, 4);
+      const lx = 162;
+      const ly = 276;
+      const flicker = 0.85 + 0.15 * Math.sin(t * 7.5);
+      const lanGlow = ctx.createRadialGradient(lx, ly, 2, lx, ly, 58);
+      lanGlow.addColorStop(0, `rgba(253, 224, 71, ${0.5 * flicker})`);
+      lanGlow.addColorStop(0.5, `rgba(245, 158, 11, ${0.18 * flicker})`);
+      lanGlow.addColorStop(1, 'rgba(245, 158, 11, 0)');
+      ctx.fillStyle = lanGlow;
+      ctx.beginPath();
+      ctx.arc(lx, ly, 58, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#fef08a';
+      ctx.beginPath();
+      ctx.arc(lx, ly, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      // --- DESIGNATED BARGE DOCKING LOCATION ---
+      const berthLeft = b.berthMinX - 48;
+      const berthRight = b.berthMaxX + 48;
+      const berthW = berthRight - berthLeft;
+      const berthCenterX = (berthLeft + berthRight) * 0.5;
+      const inBerth = b.x >= b.berthMinX && b.x <= b.berthMaxX;
+
+      ctx.save();
+      // Glowing water berth guide zone
+      const zoneGrad = ctx.createLinearGradient(0, 290, 0, 396);
+      zoneGrad.addColorStop(0, inBerth ? 'rgba(52, 211, 153, 0.22)' : 'rgba(56, 189, 248, 0.11)');
+      zoneGrad.addColorStop(1, 'rgba(52, 211, 153, 0.02)');
+      ctx.fillStyle = zoneGrad;
+      ctx.fillRect(berthLeft, 290, berthW, 106);
+
+      // Dashed berth frame
+      ctx.strokeStyle = inBerth ? '#34d399' : 'rgba(125, 211, 252, 0.58)';
       ctx.setLineDash([7, 6]);
       ctx.lineWidth = 2;
-      ctx.strokeRect(b.berthMinX - 45, 290, berthW + 90, 105);
+      ctx.strokeRect(berthLeft, 290, berthW, 106);
       ctx.setLineDash([]);
 
-      ctx.fillStyle = inBerth ? '#6ee7b7' : '#7dd3fc';
-      ctx.font = '700 11px system-ui, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText('BERTH ZONE', (b.berthMinX + b.berthMaxX) * 0.5, 282);
+      // Corner mooring marker stakes with beacon caps
+      for (const sx of [berthLeft, berthRight]) {
+        ctx.fillStyle = '#334155';
+        ctx.fillRect(sx - 2, 286, 4, 18);
+        ctx.fillStyle = inBerth ? '#34d399' : '#38bdf8';
+        ctx.beginPath();
+        ctx.arc(sx, 285, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
 
-      // Dock progress bar when holding in berth
+      ctx.fillStyle = inBerth ? '#6ee7b7' : '#bae6fd';
+      ctx.font = '800 11px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(inBerth ? '✓ DOCKING BERTH ALIGNED' : 'DESIGNATED DOCKING BERTH', berthCenterX, 280);
+
+      // Docking hold progress gauge
       if (b.dockedTime > 0) {
         const pct = clamp(b.dockedTime / b.requiredDockTime, 0, 1);
-        ctx.fillStyle = 'rgba(15, 23, 42, 0.8)';
-        ctx.fillRect((b.berthMinX + b.berthMaxX) * 0.5 - 45, 300, 90, 7);
+        ctx.fillStyle = 'rgba(7, 16, 27, 0.85)';
+        ctx.fillRect(berthCenterX - 54, 298, 108, 8);
         ctx.fillStyle = '#34d399';
-        ctx.fillRect((b.berthMinX + b.berthMaxX) * 0.5 - 45, 300, 90 * pct, 7);
+        ctx.fillRect(berthCenterX - 54, 298, 108 * pct, 8);
       }
       ctx.restore();
     },
@@ -1100,7 +1532,7 @@
       }
     },
 
-    drawObstaclesFront(ctx) {
+    drawObstaclesFront(ctx, t) {
       for (const obs of GameState.obstacles) {
         if (obs.type === 'buoy') {
           ctx.save();
@@ -1113,7 +1545,12 @@
           ctx.closePath();
           ctx.fill();
 
-          // Buoy beacon light
+          // Buoy beacon light with glow
+          const blink = 0.6 + 0.4 * Math.sin(t * 4 + obs.phase);
+          ctx.fillStyle = `rgba(254, 240, 138, ${0.3 * blink})`;
+          ctx.beginPath();
+          ctx.arc(0, -obs.radius - 4, 11, 0, Math.PI * 2);
+          ctx.fill();
           ctx.fillStyle = '#fef08a';
           ctx.beginPath();
           ctx.arc(0, -obs.radius - 4, 4, 0, Math.PI * 2);
@@ -1132,6 +1569,14 @@
           ctx.fill();
           ctx.strokeStyle = '#64748b';
           ctx.lineWidth = 2;
+          ctx.stroke();
+
+          // Wet highlight on reef crest
+          ctx.strokeStyle = 'rgba(125, 211, 252, 0.45)';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(-obs.radius * 0.35, -obs.radius * 0.82);
+          ctx.lineTo(obs.radius * 0.28, -obs.radius * 0.68);
           ctx.stroke();
           ctx.restore();
         }
@@ -1174,7 +1619,7 @@
       ctx.lineWidth = 2;
       ctx.stroke();
 
-      // Rust/brass waterline stripe
+      // Brass waterline stripe
       ctx.fillStyle = '#c97f22';
       ctx.fillRect(-hw + 12, 2, b.width - 24, 6);
 
@@ -1223,17 +1668,18 @@
       ctx.restore();
     },
 
-    drawWater(ctx) {
+    drawWater(ctx, t) {
       const w = GameState.water;
       const nodes = w.nodes;
       const n = nodes.length;
       const spacing = LOGICAL_WIDTH / (n - 1);
 
       ctx.save();
-      const waterGrad = ctx.createLinearGradient(0, w.baseY - 20, 0, LOGICAL_HEIGHT);
-      waterGrad.addColorStop(0, 'rgba(14, 116, 144, 0.62)');
-      waterGrad.addColorStop(0.35, 'rgba(12, 74, 110, 0.82)');
-      waterGrad.addColorStop(1, 'rgba(6, 24, 44, 0.95)');
+      // Translucent shallow cove water revealing submerged seabed & rock formations
+      const waterGrad = ctx.createLinearGradient(0, w.baseY - 18, 0, LOGICAL_HEIGHT);
+      waterGrad.addColorStop(0, 'rgba(34, 178, 190, 0.42)');
+      waterGrad.addColorStop(0.35, 'rgba(14, 116, 144, 0.56)');
+      waterGrad.addColorStop(1, 'rgba(7, 36, 56, 0.76)');
 
       ctx.fillStyle = waterGrad;
       ctx.beginPath();
@@ -1250,8 +1696,8 @@
       ctx.fill();
 
       // Luminous surface foam crest
-      ctx.strokeStyle = 'rgba(125, 211, 252, 0.72)';
-      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = 'rgba(165, 243, 252, 0.76)';
+      ctx.lineWidth = 2.4;
       ctx.beginPath();
       ctx.moveTo(0, nodes[0].y);
       for (let i = 0; i < n - 1; i++) {
@@ -1260,6 +1706,17 @@
         ctx.quadraticCurveTo(i * spacing, nodes[i].y, xMid, yMid);
       }
       ctx.lineTo(LOGICAL_WIDTH, nodes[n - 1].y);
+      ctx.stroke();
+
+      // Shoreline foam laps against left & right coastal shelves
+      const foamAlpha = 0.35 + 0.25 * Math.sin(t * 2.5);
+      ctx.strokeStyle = `rgba(224, 242, 254, ${foamAlpha})`;
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(168, WaterSystem.getSurfaceY(170));
+      ctx.quadraticCurveTo(192, WaterSystem.getSurfaceY(190) + 3, 214, WaterSystem.getSurfaceY(214));
+      ctx.moveTo(855, WaterSystem.getSurfaceY(855));
+      ctx.quadraticCurveTo(880, WaterSystem.getSurfaceY(880) + 2, 902, WaterSystem.getSurfaceY(902));
       ctx.stroke();
       ctx.restore();
     },
@@ -1352,6 +1809,40 @@
         ctx.fill();
         ctx.restore();
       }
+    },
+
+    drawAtmosphericOverlay(ctx) {
+      // Foreground dark coastal rock silhouettes at bottom corners for framing depth
+      ctx.fillStyle = '#09121c';
+      ctx.beginPath();
+      ctx.moveTo(0, 600);
+      ctx.lineTo(0, 540);
+      ctx.lineTo(48, 558);
+      ctx.lineTo(86, 600);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.moveTo(960, 600);
+      ctx.lineTo(960, 534);
+      ctx.lineTo(906, 556);
+      ctx.lineTo(868, 600);
+      ctx.closePath();
+      ctx.fill();
+
+      // Subtle atmospheric cove vignette
+      const vig = ctx.createRadialGradient(
+        LOGICAL_WIDTH * 0.5,
+        LOGICAL_HEIGHT * 0.46,
+        LOGICAL_WIDTH * 0.28,
+        LOGICAL_WIDTH * 0.5,
+        LOGICAL_HEIGHT * 0.5,
+        LOGICAL_WIDTH * 0.72
+      );
+      vig.addColorStop(0, 'rgba(6, 14, 24, 0)');
+      vig.addColorStop(1, 'rgba(4, 9, 16, 0.34)');
+      ctx.fillStyle = vig;
+      ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
     },
 
     drawCanvasHUD(ctx) {

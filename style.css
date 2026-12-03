@@ -35,13 +35,15 @@ body {
 }
 
 .game-wrapper {
-  min-height: 100vh;
+  height: 100dvh;
+  max-height: 100dvh;
   max-width: 1040px;
   margin: 0 auto;
-  padding: 10px 14px 14px;
+  padding: 8px 14px 10px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
+  overflow: hidden;
 }
 
 /* Top Bar */
@@ -157,7 +159,8 @@ body {
 .canvas-aspect-box {
   position: relative;
   width: 100%;
-  max-width: 960px;
+  max-width: min(960px, calc((100dvh - 146px) * 960 / 600));
+  max-height: 100%;
   aspect-ratio: 960 / 600;
   background: #06101c;
   border-radius: 14px;
@@ -379,12 +382,26 @@ kbd {
 
 @media (max-width: 720px) {
   .game-wrapper {
-    padding: 8px;
-    gap: 8px;
+    padding: 6px 8px 8px;
+    gap: 6px;
+  }
+
+  .top-bar {
+    padding: 6px 10px;
+  }
+
+  .canvas-aspect-box {
+    max-width: min(960px, calc((100dvh - 175px) * 960 / 600));
   }
 
   .control-deck {
     grid-template-columns: repeat(2, 1fr);
+    gap: 6px;
+  }
+
+  .deck-btn {
+    padding: 9px 10px;
+    font-size: 0.78rem;
   }
 
   .deck-btn small {
