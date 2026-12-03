@@ -150,6 +150,18 @@ body {
   border-color: rgba(148, 184, 218, 0.25);
 }
 
+.ui-volume-slider {
+  width: 62px;
+  accent-color: var(--brass);
+  cursor: pointer;
+}
+
+@media (max-width: 640px) {
+  .ui-volume-slider {
+    display: none;
+  }
+}
+
 .top-actions {
   display: flex;
   align-items: center;

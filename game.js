@@ -202,85 +202,284 @@
   };
 
   // =========================================================================
-  // 2. Sound System (Procedural Web Audio API)
+  // 2. Sound System (Complete Procedural Web Audio API + Ocean Ambience)
   // =========================================================================
   const SoundSystem = {
     ctx: null,
+    masterGain: null,
+    noiseBuffer: null,
+    ambienceSource: null,
+    ambienceFilter: null,
+    ambienceGain: null,
+    ambienceActive: false,
+    lastEvent: '',
+    eventCounts: {},
+    cooldowns: {},
+
+    trackEvent(name) {
+      this.lastEvent = name;
+      this.eventCounts[name] = (this.eventCounts[name] || 0) + 1;
+    },
+
+    canPlay(key, cooldownSec = 0.25) {
+      const t = GameState.elapsedTime || 0;
+      if (this.cooldowns[key] && t < this.cooldowns[key]) return false;
+      this.cooldowns[key] = t + cooldownSec;
+      return true;
+    },
 
     ensureContext() {
-      if (GameState.sound.muted) return null;
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return null;
       if (!this.ctx) {
-        const AudioCtx = window.AudioContext || window.webkitAudioContext;
-        if (AudioCtx) this.ctx = new AudioCtx();
+        this.ctx = new AudioCtx();
+        this.masterGain = this.ctx.createGain ? this.ctx.createGain() : null;
+        if (this.masterGain) {
+          this.syncMasterGain();
+          this.masterGain.connect(this.ctx.destination);
+        }
       }
-      if (this.ctx && this.ctx.state === 'suspended') {
+      if (this.ctx.state === 'suspended') {
         this.ctx.resume().catch(() => {});
+      }
+      if (!this.ambienceActive && !GameState.sound.muted) {
+        this.startOceanAmbience();
       }
       return this.ctx;
     },
 
+    syncMasterGain() {
+      if (!this.masterGain || !this.ctx) return;
+      const target = GameState.sound.muted ? 0 : clamp(GameState.sound.volume, 0, 1);
+      if (this.masterGain.gain && typeof this.masterGain.gain.setValueAtTime === 'function') {
+        this.masterGain.gain.setValueAtTime(target, this.ctx.currentTime || 0);
+      } else if (this.masterGain.gain) {
+        this.masterGain.gain.value = target;
+      }
+    },
+
+    setVolume(vol) {
+      GameState.sound.volume = clamp(vol, 0, 1);
+      if (GameState.sound.volume > 0 && GameState.sound.muted) {
+        GameState.sound.muted = false;
+      }
+      this.syncMasterGain();
+    },
+
+    setMuted(flag) {
+      GameState.sound.muted = Boolean(flag);
+      this.syncMasterGain();
+      if (!GameState.sound.muted) {
+        this.ensureContext();
+      }
+    },
+
+    ensureNoiseBuffer() {
+      if (this.noiseBuffer || !this.ctx || typeof this.ctx.createBuffer !== 'function') return this.noiseBuffer;
+      const sampleRate = this.ctx.sampleRate || 44100;
+      const len = Math.floor(sampleRate * 1.5);
+      const buf = this.ctx.createBuffer(1, len, sampleRate);
+      const data = buf.getChannelData(0);
+      let lastOut = 0;
+      for (let i = 0; i < len; i++) {
+        const white = Math.random() * 2 - 1;
+        lastOut = (lastOut + 0.04 * white) / 1.04;
+        data[i] = white * 0.45 + lastOut * 1.4;
+      }
+      this.noiseBuffer = buf;
+      return buf;
+    },
+
     playTone(freq, duration = 0.1, type = 'triangle', volume = 0.09, slideTo = null) {
       const ctx = this.ensureContext();
-      if (!ctx || GameState.sound.volume <= 0.01) return;
-      const now = ctx.currentTime;
+      if (!ctx || GameState.sound.muted || GameState.sound.volume <= 0.01) return;
+      const now = ctx.currentTime || 0;
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
-      const scaledVol = Math.max(0.001, volume * GameState.sound.volume);
+      const scaledVol = Math.max(0.001, volume);
       osc.type = type;
       osc.frequency.setValueAtTime(freq, now);
-      if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, now + duration);
+      if (slideTo) osc.frequency.exponentialRampToValueAtTime(Math.max(20, slideTo), now + duration);
       gain.gain.setValueAtTime(0.001, now);
       gain.gain.linearRampToValueAtTime(scaledVol, now + 0.01);
       gain.gain.exponentialRampToValueAtTime(0.0008, now + duration);
       osc.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(this.masterGain || ctx.destination);
       osc.start(now);
       osc.stop(now + duration + 0.02);
     },
 
+    playNoise(duration = 0.2, filterFreq = 650, filterType = 'bandpass', volume = 0.05) {
+      const ctx = this.ensureContext();
+      if (!ctx || GameState.sound.muted || GameState.sound.volume <= 0.01) return;
+      const buf = this.ensureNoiseBuffer();
+      if (!buf || typeof ctx.createBufferSource !== 'function') return;
+      const now = ctx.currentTime || 0;
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      const filter = ctx.createBiquadFilter();
+      filter.type = filterType;
+      filter.frequency.setValueAtTime(filterFreq, now);
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(volume, now + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0008, now + duration);
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.masterGain || ctx.destination);
+      src.start(now);
+      src.stop(now + duration + 0.02);
+    },
+
+    startOceanAmbience() {
+      if (this.ambienceActive || !this.ctx || typeof this.ctx.createBufferSource !== 'function') return;
+      const buf = this.ensureNoiseBuffer();
+      if (!buf) return;
+      const now = this.ctx.currentTime || 0;
+      const src = this.ctx.createBufferSource();
+      src.buffer = buf;
+      src.loop = true;
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(340, now);
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.032, now);
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.masterGain || this.ctx.destination);
+      src.start(now);
+      this.ambienceSource = src;
+      this.ambienceFilter = filter;
+      this.ambienceGain = gain;
+      this.ambienceActive = true;
+      this.trackEvent('oceanAmbience');
+    },
+
+    updateAmbience(dt) {
+      if (!this.ambienceActive || !this.ctx || !this.ambienceFilter || !this.ambienceGain) return;
+      const t = GameState.elapsedTime || 0;
+      const waveFactor = clamp((GameState.water.waveAmp || 7) / 18, 0.2, 1);
+      const swell = 0.5 + 0.5 * Math.sin(t * 0.75);
+      const cutoff = 240 + waveFactor * 260 + swell * 150;
+      const surfVol = GameState.sound.muted ? 0 : 0.022 + waveFactor * 0.028 + swell * 0.015;
+      const now = this.ctx.currentTime || 0;
+      this.ambienceFilter.frequency.setTargetAtTime(cutoff, now, Math.max(0.05, dt));
+      this.ambienceGain.gain.setTargetAtTime(surfVol, now, Math.max(0.05, dt));
+    },
+
+    capstanCreak(speed = 1) {
+      this.trackEvent('capstanRotation');
+      if (!this.canPlay('creak', 0.14)) return;
+      const f = 82 + clamp(Math.abs(speed), 0.2, 4) * 18;
+      this.playTone(f, 0.075, 'triangle', 0.026, f * 0.85);
+    },
+
     ratchetClick(pitchScale = 1, tension = 0) {
+      this.trackEvent('capstanRotation');
       // High crisp metallic pawl snap + low drum gear clack
       const p = clamp(pitchScale, 0.7, 1.8);
       this.playTone(230 * p, 0.032, 'square', 0.042 + tension * 0.02, 120 * p);
       this.playTone(96 * p, 0.045, 'triangle', 0.055, 62);
     },
 
+    chainRattle(intensity = 1) {
+      this.trackEvent('chainRattle');
+      if (!this.canPlay('rattle', 0.16)) return;
+      const s = clamp(intensity, 0.4, 1.5);
+      this.playNoise(0.11, 2400 + s * 600, 'highpass', 0.032 * s);
+      this.playTone(1180 + Math.random() * 240, 0.035, 'square', 0.018 * s, 720);
+    },
+
     ratchetClank() {
+      this.trackEvent('metalImpact');
       this.playTone(145, 0.09, 'sawtooth', 0.075, 78);
       this.playTone(540, 0.05, 'square', 0.035, 310);
     },
 
+    metalImpact(severity = 1) {
+      this.trackEvent('metalImpact');
+      if (!this.canPlay('impact', 0.12)) return;
+      const s = clamp(severity, 0.5, 1.8);
+      this.playTone(165 * s, 0.14, 'sawtooth', 0.08 * s, 64);
+      this.playTone(620, 0.09, 'square', 0.045 * s, 280);
+      this.playNoise(0.12, 1600, 'bandpass', 0.04 * s);
+    },
+
+    mechanicalStrain(tension = 0.8) {
+      this.trackEvent('mechanicalStrain');
+      if (!this.canPlay('strain', 0.42)) return;
+      const f = 110 + tension * 65;
+      this.playTone(f, 0.24, 'sawtooth', 0.035 * tension, f * 1.18);
+      this.playNoise(0.16, 950, 'bandpass', 0.022 * tension);
+    },
+
     pawlLift() {
+      this.trackEvent('pawlLift');
       this.playTone(310, 0.055, 'triangle', 0.05, 440);
     },
 
     brakeToggle(engaged) {
+      this.trackEvent('brakeToggle');
       this.playTone(engaged ? 220 : 340, 0.09, 'triangle', 0.09, engaged ? 140 : 420);
     },
 
     ventSteam() {
+      this.trackEvent('ventSteam');
       this.playTone(480, 0.16, 'sawtooth', 0.04, 180);
+      this.playNoise(0.22, 1800, 'highpass', 0.05);
+    },
+
+    waterLap(intensity = 0.8) {
+      this.trackEvent('waterMovement');
+      if (!this.canPlay('waterLap', 0.28)) return;
+      this.playNoise(0.18, 420 + intensity * 280, 'bandpass', 0.038 * intensity);
     },
 
     splash() {
+      this.trackEvent('waterMovement');
       this.playTone(210, 0.14, 'sine', 0.07, 90);
+      this.playNoise(0.16, 720, 'bandpass', 0.045);
     },
 
     collision() {
+      this.trackEvent('metalImpact');
       this.playTone(115, 0.22, 'sawtooth', 0.11, 52);
+      this.playNoise(0.14, 900, 'lowpass', 0.05);
     },
 
     alarmBeep() {
+      this.trackEvent('pressureWarning');
       this.playTone(690, 0.09, 'square', 0.05);
     },
 
+    eddyActivate(moving = false) {
+      this.trackEvent('eddyActivation');
+      if (!this.canPlay('eddyAct', 0.25)) return;
+      this.playTone(moving ? 140 : 120, 0.32, 'sine', 0.075, moving ? 260 : 210);
+      this.playNoise(0.32, 520, 'bandpass', 0.055);
+    },
+
+    dockLock(isComplete = false) {
+      this.trackEvent('docking');
+      if (isComplete) {
+        this.playTone(523.25, 0.26, 'triangle', 0.09, 659.25);
+        this.playTone(261.63, 0.22, 'sine', 0.07);
+      } else {
+        this.playTone(440, 0.16, 'triangle', 0.065, 523.25);
+      }
+    },
+
     levelClear() {
+      this.trackEvent('victory');
+      this.dockLock(true);
       [392, 493.88, 587.33, 783.99].forEach((f, idx) => {
         setTimeout(() => this.playTone(f, 0.22, 'triangle', 0.11), idx * 90);
       });
     },
 
     gameOver() {
+      this.trackEvent('failure');
+      this.metalImpact(1.3);
       [260, 210, 155].forEach((f, idx) => {
         setTimeout(() => this.playTone(f, 0.24, 'sawtooth', 0.09), idx * 110);
       });
