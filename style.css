@@ -227,6 +227,7 @@ body {
   pointer-events: none;
   z-index: 6;
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+  transition: opacity 0.2s ease, transform 0.2s ease;
 }
 
 /* Overlay Screen */
@@ -240,6 +241,7 @@ body {
   justify-content: center;
   padding: 18px;
   z-index: 10;
+  transition: opacity 0.22s ease;
 }
 
 .overlay-card {
@@ -251,6 +253,12 @@ body {
   padding: 24px 26px;
   text-align: center;
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+  animation: overlayPopIn 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes overlayPopIn {
+  from { opacity: 0; transform: translateY(8px) scale(0.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
 }
 
 .overlay-kicker {

@@ -186,6 +186,11 @@
     },
 
     obstacles: [],
+    fx: {
+      foamParticles: [],
+      smokeParticles: [],
+      dockParticles: [],
+    },
     camera: {
       shakeTime: 0,
       shakeMag: 0,
@@ -664,8 +669,110 @@
         gateLift: 0,
       }));
 
+      // Reset FX particle pools
+      GameState.fx = {
+        foamParticles: [],
+        smokeParticles: [],
+        dockParticles: [],
+      };
+
       TutorialSystem.init(index === 0);
       this.updateObjectives();
+    },
+  };
+
+  // =========================================================================
+  // 3c. Performance-Bounded Particle Effects System (Foam, Funnel Smoke, Docking)
+  // =========================================================================
+  const FxSystem = {
+    spawnFoam(x, y, vx = 0, count = 2) {
+      const pool = GameState.fx.foamParticles;
+      for (let i = 0; i < count; i++) {
+        if (pool.length >= 36) pool.shift();
+        pool.push({
+          x: x + (Math.random() - 0.5) * 14,
+          y: y + (Math.random() - 0.5) * 4,
+          vx: vx + (Math.random() - 0.5) * 28,
+          vy: -(10 + Math.random() * 24),
+          r: 1.6 + Math.random() * 2.4,
+          life: 0,
+          maxLife: 0.45 + Math.random() * 0.35,
+        });
+      }
+    },
+
+    spawnSmoke(x, y, count = 1) {
+      const pool = GameState.fx.smokeParticles;
+      for (let i = 0; i < count; i++) {
+        if (pool.length >= 24) pool.shift();
+        pool.push({
+          x: x + (Math.random() - 0.5) * 4,
+          y,
+          vx: 14 + Math.random() * 18,
+          vy: -(22 + Math.random() * 20),
+          r: 3.5 + Math.random() * 3.5,
+          life: 0,
+          maxLife: 0.9 + Math.random() * 0.5,
+        });
+      }
+    },
+
+    spawnDockSparks(x, y, count = 4) {
+      const pool = GameState.fx.dockParticles;
+      for (let i = 0; i < count; i++) {
+        if (pool.length >= 32) pool.shift();
+        const a = Math.random() * Math.PI * 2;
+        const spd = 25 + Math.random() * 75;
+        pool.push({
+          x,
+          y,
+          vx: Math.cos(a) * spd,
+          vy: Math.sin(a) * spd - 24,
+          r: 2.0 + Math.random() * 2.2,
+          life: 0,
+          maxLife: 0.55 + Math.random() * 0.4,
+          color: i % 2 === 0 ? '#34d399' : '#fde047',
+        });
+      }
+    },
+
+    update(dt) {
+      const fx = GameState.fx;
+      for (let i = fx.foamParticles.length - 1; i >= 0; i--) {
+        const p = fx.foamParticles[i];
+        p.life += dt;
+        if (p.life >= p.maxLife) {
+          fx.foamParticles.splice(i, 1);
+          continue;
+        }
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.vy += 48 * dt;
+      }
+
+      for (let i = fx.smokeParticles.length - 1; i >= 0; i--) {
+        const p = fx.smokeParticles[i];
+        p.life += dt;
+        if (p.life >= p.maxLife) {
+          fx.smokeParticles.splice(i, 1);
+          continue;
+        }
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.r += 4.5 * dt;
+      }
+
+      for (let i = fx.dockParticles.length - 1; i >= 0; i--) {
+        const p = fx.dockParticles[i];
+        p.life += dt;
+        if (p.life >= p.maxLife) {
+          fx.dockParticles.splice(i, 1);
+          continue;
+        }
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.vy += 90 * dt;
+      }
     },
   };
 
@@ -5289,6 +5396,7 @@
     SoundSystem,
     LevelSystem,
     TutorialSystem,
+    FxSystem,
     WaterSystem,
     CapstanSystem,
     ChainSystem,
