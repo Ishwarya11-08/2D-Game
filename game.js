@@ -3593,6 +3593,19 @@
       ctx.fillStyle = '#e0a94f';
       ctx.fillRect(hw * 0.84, -hh - 6, 6, 6);
 
+      // Hull waterline foam curls when underway
+      if (Math.abs(b.vx) > 12) {
+        const wakeIntensity = clamp(Math.abs(b.vx) / 70, 0.25, 1);
+        ctx.strokeStyle = `rgba(224, 242, 254, ${0.55 * wakeIntensity})`;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(-hw + 4, hh - 4);
+        ctx.quadraticCurveTo(-hw - 10, hh + 2, -hw - 20 * wakeIntensity, hh + 4);
+        ctx.moveTo(hw - 6, hh - 4);
+        ctx.quadraticCurveTo(hw + 10, hh + 2, hw + 18 * wakeIntensity, hh + 4);
+        ctx.stroke();
+      }
+
       // Visual feedback for active bow trim repositioning
       if (GameState.input.trimUp || GameState.input.trimDown) {
         const up = GameState.input.trimUp;
@@ -3772,6 +3785,16 @@
       ctx.quadraticCurveTo(880, WaterSystem.getSurfaceY(880) + 2, 902, WaterSystem.getSurfaceY(902));
       ctx.stroke();
 
+      // Wave crest specular lighting glints
+      ctx.fillStyle = 'rgba(254, 249, 195, 0.42)';
+      for (let gx = 200; gx <= 840; gx += 64) {
+        const shimmer = 0.5 + 0.5 * Math.sin(t * 3.4 + gx * 0.04);
+        if (shimmer > 0.62) {
+          const gy = WaterSystem.getSurfaceY(gx) - 1;
+          ctx.fillRect(gx - 5 * shimmer, gy, 10 * shimmer, 1.8);
+        }
+      }
+
       // Subtle Animated Current Streamlines & Directional Chevrons
       for (let i = 0; i < w.flowParticles.length; i++) {
         const fp = w.flowParticles[i];
@@ -3938,9 +3961,16 @@
       const vState = cap.visualState || (isSelected ? 'selected' : 'inactive');
       const isOverload = vState === 'overload';
       const isSpinning = Math.abs(cap.angularVelocity) > 0.22;
+      const capVib = isOverload
+        ? 1.6
+        : isSelected && GameState.chain.tension > 0.72
+          ? (GameState.chain.tension - 0.72) * 3.2
+          : 0;
+      const vibX = capVib ? Math.sin(t * 78 + cap.x) * capVib : 0;
+      const vibY = capVib ? Math.cos(t * 64 + cap.y) * capVib * 0.7 : 0;
 
       ctx.save();
-      ctx.translate(cap.x, cap.y);
+      ctx.translate(cap.x + vibX, cap.y + vibY);
 
       // Recommended cool standby node beacon for load distribution (Advanced stages)
       if (isRecommended && !isSelected) {
