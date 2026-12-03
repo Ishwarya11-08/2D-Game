@@ -45,9 +45,14 @@
       nodes: [],
       waveAmp: 8,
       waveFreq: 1.8,
-      currentSpeed: -24, // negative pushes barge left (away from dock)
+      currentSpeed: 14, // positive pushes seaward (right)
       surgeAmp: 10,
       surgeFreq: 0.7,
+      shiftAmp: 12,
+      shiftFreq: 0.28,
+      currentVector: { x: 14, y: 0, magnitude: 14, dir: 1 },
+      flowParticles: [],
+      ripples: [],
       splashes: [],
     },
 
@@ -347,6 +352,8 @@
       GameState.water.currentSpeed = lvl.currentSpeed;
       GameState.water.surgeAmp = lvl.surgeAmp;
       GameState.water.waveAmp = lvl.waveAmp;
+      GameState.water.shiftAmp = Math.max(8, lvl.surgeAmp * 1.15);
+      GameState.water.ripples = [];
       GameState.water.splashes = [];
       WaterSystem.init();
 
@@ -415,18 +422,33 @@
   };
 
   // =========================================================================
-  // 4. Water Simulation System (1D Spring-Column Surface + Current + Splashes)
+  // 4. Water Simulation System (Dynamic Currents, Wave Momentum & Ripples)
   // =========================================================================
   const WaterSystem = {
     init() {
-      const count = GameState.water.nodeCount;
-      GameState.water.nodes = [];
+      const w = GameState.water;
+      const count = w.nodeCount;
+      w.nodes = [];
       for (let i = 0; i < count; i++) {
-        GameState.water.nodes.push({
-          y: GameState.water.baseY,
+        w.nodes.push({
+          y: w.baseY,
           vy: 0,
         });
       }
+
+      // Seed suspended cove current flow streamlines
+      w.flowParticles = [];
+      for (let i = 0; i < 34; i++) {
+        w.flowParticles.push({
+          x: 185 + Math.random() * 660,
+          y: w.baseY + 18 + Math.random() * 118,
+          len: 14 + Math.random() * 18,
+          phase: Math.random() * Math.PI * 2,
+          alpha: 0.25 + Math.random() * 0.35,
+        });
+      }
+      w.ripples = [];
+      w.currentVector = { x: w.currentSpeed, y: 0, magnitude: Math.abs(w.currentSpeed), dir: w.currentSpeed >= 0 ? 1 : -1 };
     },
 
     getSurfaceY(x) {
@@ -440,9 +462,43 @@
       return lerp(nodes[i0].y, nodes[i0 + 1].y, frac);
     },
 
-    getEffectiveCurrent(time) {
+    getSurfaceSlope(x) {
+      const yL = this.getSurfaceY(x - 14);
+      const yR = this.getSurfaceY(x + 14);
+      return (yR - yL) / 28;
+    },
+
+    getCurrentVector(x, time) {
       const w = GameState.water;
-      return w.currentSpeed - Math.sin(time * w.surgeFreq) * w.surgeAmp;
+      // Shifting multi-harmonic tidal current + spatial channel eddy + wave orbital momentum
+      const tidalShift = Math.sin(time * w.shiftFreq) * w.shiftAmp;
+      const surgePulse = Math.cos(time * w.surgeFreq + x * 0.007) * w.surgeAmp;
+      const eddyWave = Math.sin(time * 1.35 - x * 0.014) * (w.waveAmp * 0.55);
+      const vx = w.currentSpeed + tidalShift + surgePulse + eddyWave;
+      const slope = this.getSurfaceSlope(x);
+      const vy = slope * 26 + Math.cos(time * w.waveFreq + x * 0.015) * (w.waveAmp * 0.4);
+      return {
+        x: vx,
+        y: vy,
+        magnitude: Math.hypot(vx, vy),
+        dir: vx >= 0 ? 1 : -1,
+      };
+    },
+
+    getEffectiveCurrent(time) {
+      return this.getCurrentVector(GameState.barge.x || 500, time).x;
+    },
+
+    spawnRipple(x, y, maxRadius = 26) {
+      GameState.water.ripples.push({
+        x,
+        y,
+        rx: 5,
+        ry: 2.2,
+        maxRx: maxRadius,
+        life: 0,
+        maxLife: 0.75 + Math.random() * 0.35,
+      });
     },
 
     disturb(x, velocityImpulse, radiusPx = 36) {
@@ -455,6 +511,9 @@
           const factor = 1 - dist / radiusPx;
           nodes[i].vy += velocityImpulse * factor;
         }
+      }
+      if (Math.abs(velocityImpulse) > 25) {
+        this.spawnRipple(x, this.getSurfaceY(x) + 4, 24 + Math.min(20, Math.abs(velocityImpulse) * 0.2));
       }
       if (Math.abs(velocityImpulse) > 40) {
         this.spawnSplash(x, this.getSurfaceY(x), 8);
@@ -482,6 +541,9 @@
       const spacing = LOGICAL_WIDTH / (n - 1);
       const stiffness = 85;
       const damping = 3.2;
+
+      // Update live current vector sampled at mid-channel
+      w.currentVector = this.getCurrentVector(GameState.barge.x || 480, time);
 
       // Ambient harbor wave forcing + spring restoring force
       for (let i = 0; i < n; i++) {
@@ -511,6 +573,28 @@
 
       for (let i = 0; i < n; i++) {
         nodes[i].y += nodes[i].vy * dt;
+      }
+
+      // Advect subtle current indicator streamlines across the cove
+      for (const fp of w.flowParticles) {
+        const vec = this.getCurrentVector(fp.x, time);
+        fp.x += vec.x * 1.45 * dt;
+        fp.y += Math.sin(time * 2.1 + fp.phase) * 4 * dt;
+        if (fp.x > 855) fp.x = 182;
+        if (fp.x < 180) fp.x = 852;
+      }
+
+      // Expand water ripples
+      for (let i = w.ripples.length - 1; i >= 0; i--) {
+        const rp = w.ripples[i];
+        rp.life += dt;
+        if (rp.life >= rp.maxLife) {
+          w.ripples.splice(i, 1);
+          continue;
+        }
+        const t = rp.life / rp.maxLife;
+        rp.rx = lerp(5, rp.maxRx, t);
+        rp.ry = lerp(2, rp.maxRx * 0.36, t);
       }
 
       // Update splash droplets
@@ -1104,12 +1188,16 @@
       b.angularVel += (pitchTorque / b.inertia) * dt;
       b.angle = clamp(b.angle + b.angularVel * dt, -b.maxPitch, b.maxPitch);
 
-      // 3. Environmental water current, skin friction & quadratic water resistance
-      const current = WaterSystem.getEffectiveCurrent(time);
-      const relVx = current - b.vx;
+      // 3. Environmental shifting current vector, wave slope momentum & water resistance
+      const currentVec = WaterSystem.getCurrentVector(b.x, time);
+      const waveSlope = (sternWaterY - bowWaterY) / (sternX - bowX);
+      const waveSlopeForce = waveSlope * 62;
+      const relVx = currentVec.x - b.vx;
+      const relVy = currentVec.y - b.vy;
       const skinFriction = relVx * b.linearDrag;
       const formDrag = relVx * Math.abs(relVx) * b.quadraticDrag;
-      const hydrodynamicForceX = skinFriction + formDrag;
+      const hydrodynamicForceX = skinFriction + formDrag + waveSlopeForce;
+      const hydrodynamicForceY = relVy * 0.45;
 
       // 4. Chain tension + capstan hauling force transfer
       let chainForceX = 0;
@@ -1141,7 +1229,7 @@
 
       // 5. Momentum integration (F = dp/dt) & realistic velocity clamping
       const netFx = hydrodynamicForceX + chainForceX;
-      const netFy = buoyancyForce + chainForceY;
+      const netFy = buoyancyForce + hydrodynamicForceY + chainForceY;
       b.vx = clamp(b.vx + (netFx / b.mass) * dt, -b.maxSpeedX, b.maxSpeedX);
       b.vy = clamp(b.vy + (netFy / b.mass) * dt, -b.maxSpeedY, b.maxSpeedY);
       b.momentumX = b.mass * b.vx;
@@ -2567,6 +2655,51 @@
       ctx.moveTo(855, WaterSystem.getSurfaceY(855));
       ctx.quadraticCurveTo(880, WaterSystem.getSurfaceY(880) + 2, 902, WaterSystem.getSurfaceY(902));
       ctx.stroke();
+
+      // Subtle Animated Current Streamlines & Directional Chevrons
+      for (let i = 0; i < w.flowParticles.length; i++) {
+        const fp = w.flowParticles[i];
+        const vec = WaterSystem.getCurrentVector(fp.x, t);
+        const speedNorm = clamp(Math.abs(vec.x) / 48, 0.2, 1);
+        const dir = vec.dir;
+        const streakLen = fp.len * (0.65 + speedNorm * 0.7);
+        const isStrongSeaward = vec.x > 26;
+        const isShorewardEddy = vec.x < -4;
+
+        ctx.save();
+        ctx.globalAlpha = fp.alpha * (0.45 + speedNorm * 0.55);
+        ctx.strokeStyle = isStrongSeaward
+          ? '#fde68a'
+          : isShorewardEddy
+            ? '#6ee7b7'
+            : '#bae6fd';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(fp.x - dir * streakLen * 0.5, fp.y);
+        ctx.lineTo(fp.x + dir * streakLen * 0.5, fp.y);
+        // Subtle directional chevron tip on every 3rd streamline
+        if (i % 3 === 0) {
+          const tipX = fp.x + dir * streakLen * 0.5;
+          ctx.moveTo(tipX - dir * 4.5, fp.y - 3);
+          ctx.lineTo(tipX, fp.y);
+          ctx.lineTo(tipX - dir * 4.5, fp.y + 3);
+        }
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Expanding Water Surface Ripples
+      for (const rp of w.ripples) {
+        const a = (1 - rp.life / rp.maxLife) * 0.65;
+        ctx.save();
+        ctx.globalAlpha = a;
+        ctx.strokeStyle = '#bae6fd';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.ellipse(rp.x, rp.y, rp.rx, rp.ry, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
       ctx.restore();
     },
 
@@ -2957,21 +3090,30 @@
       const b = GameState.barge;
       const lvl = LevelSystem.getCurrentLevel();
 
-      // Top-left level banner
+      // Top-left level banner with dynamic shifting current vector indicator
       ctx.save();
-      ctx.fillStyle = 'rgba(7, 16, 27, 0.65)';
-      ctx.fillRect(16, 14, 290, 44);
-      ctx.strokeStyle = 'rgba(148, 184, 218, 0.2)';
-      ctx.strokeRect(16, 14, 290, 44);
+      ctx.fillStyle = 'rgba(7, 16, 27, 0.72)';
+      ctx.fillRect(16, 14, 336, 54);
+      ctx.strokeStyle = 'rgba(148, 184, 218, 0.22)';
+      ctx.strokeRect(16, 14, 336, 54);
 
       ctx.fillStyle = '#e0a94f';
       ctx.font = '800 11px system-ui, sans-serif';
-      ctx.fillText(`SHIFT ${lvl.id} • ${lvl.name.toUpperCase()}`, 28, 32);
+      ctx.fillText(`SHIFT ${lvl.id} • ${lvl.name.toUpperCase()}`, 28, 31);
 
-      ctx.fillStyle = '#cbd5e1';
-      ctx.font = '600 11px system-ui, sans-serif';
-      const currentKnots = Math.abs(WaterSystem.getEffectiveCurrent(GameState.elapsedTime)).toFixed(0);
-      ctx.fillText(`Tide Current: ${currentKnots} kt   •   Hull: ${b.hullIntegrity}%`, 28, 49);
+      const cVec = WaterSystem.getCurrentVector(b.x, GameState.elapsedTime);
+      const knots = Math.abs(cVec.x).toFixed(0);
+      const dirArrow = cVec.x > 5 ? '→ SEAWARD' : cVec.x < -5 ? '← SHOREWARD' : '≈ SLACK TIDE';
+      ctx.fillStyle = cVec.x > 26 ? '#fde68a' : cVec.x < -5 ? '#6ee7b7' : '#bae6fd';
+      ctx.font = '700 11px system-ui, sans-serif';
+      ctx.fillText(`Current: ${knots} kt ${dirArrow}   •   Hull: ${b.hullIntegrity}%`, 28, 49);
+
+      // Subtle animated current intensity bar inside banner
+      const barPct = clamp(Math.abs(cVec.x) / 56, 0, 1);
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(28, 56, 140, 4);
+      ctx.fillStyle = cVec.x > 26 ? '#fbbf24' : cVec.x < -5 ? '#34d399' : '#38bdf8';
+      ctx.fillRect(28, 56, 140 * barPct, 4);
 
       // Top-right Pressure & Chain Tension Gauges
       const gx = LOGICAL_WIDTH - 246;
