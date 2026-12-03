@@ -15,6 +15,8 @@
     logicalHeight: LOGICAL_HEIGHT,
     status: 'title', // 'title' | 'playing' | 'paused' | 'level_clear' | 'game_over' | 'victory'
     levelIndex: 0,
+    selectedLevelIndex: 0,
+    clearedLevels: {},
     score: 0,
     elapsedTime: 0,
     levelTime: 0,
@@ -97,6 +99,7 @@
     },
     sound: {
       muted: false,
+      volume: 0.8,
     },
   };
 
@@ -120,15 +123,16 @@
 
     playTone(freq, duration = 0.1, type = 'triangle', volume = 0.09, slideTo = null) {
       const ctx = this.ensureContext();
-      if (!ctx) return;
+      if (!ctx || GameState.sound.volume <= 0.01) return;
       const now = ctx.currentTime;
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
+      const scaledVol = Math.max(0.001, volume * GameState.sound.volume);
       osc.type = type;
       osc.frequency.setValueAtTime(freq, now);
       if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, now + duration);
       gain.gain.setValueAtTime(0.001, now);
-      gain.gain.linearRampToValueAtTime(volume, now + 0.01);
+      gain.gain.linearRampToValueAtTime(scaledVol, now + 0.01);
       gain.gain.exponentialRampToValueAtTime(0.0008, now + duration);
       osc.connect(gain);
       gain.connect(ctx.destination);
@@ -875,6 +879,12 @@
           if (GameState.status !== 'title') GameEngine.restartLevel();
         } else if ((e.key === 'm' || e.key === 'M') && !e.repeat) {
           GameEngine.toggleMute();
+        } else if (e.key === 'Escape' && !e.repeat) {
+          if (!GameEngine.elInstructionsModal.classList.contains('hidden')) {
+            GameEngine.closeInstructions();
+          } else if (GameState.status !== 'title') {
+            GameEngine.returnToMenu();
+          }
         }
       });
 
@@ -1896,7 +1906,181 @@
   };
 
   // =========================================================================
-  // 12. Main Game Engine & UI Coordinator
+  // 12. Animated Ocean Menu Background System
+  // =========================================================================
+  const MenuOceanSystem = {
+    canvas: null,
+    ctx: null,
+    width: 1200,
+    height: 750,
+    active: true,
+    ripples: [],
+    stars: [],
+
+    init(canvas) {
+      this.canvas = canvas;
+      this.ctx = canvas.getContext('2d');
+      for (let i = 0; i < 48; i++) {
+        this.stars.push({
+          nx: Math.random(),
+          ny: Math.random() * 0.42,
+          r: 0.8 + Math.random() * 1.8,
+          phase: Math.random() * Math.PI * 2,
+        });
+      }
+      this.resize();
+      window.addEventListener('resize', () => {
+        if (this.active) this.resize();
+      });
+
+      this.canvas.addEventListener('pointerdown', (e) => {
+        if (!this.active) return;
+        const rect = this.canvas.getBoundingClientRect();
+        const x = e.clientX - rect.left;
+        const y = e.clientY - rect.top;
+        this.ripples.push({ x, y, r: 6, life: 0, maxLife: 1.1 });
+        SoundSystem.splash();
+      });
+    },
+
+    resize() {
+      const w = Math.max(320, window.innerWidth || 1200);
+      const h = Math.max(480, window.innerHeight || 750);
+      const dpr = window.devicePixelRatio || 1;
+      this.canvas.width = w * dpr;
+      this.canvas.height = h * dpr;
+      this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      this.width = w;
+      this.height = h;
+    },
+
+    setActive(flag) {
+      this.active = flag;
+      if (flag) this.resize();
+    },
+
+    update(dt) {
+      if (!this.active) return;
+      for (let i = this.ripples.length - 1; i >= 0; i--) {
+        const rp = this.ripples[i];
+        rp.life += dt;
+        rp.r += 72 * dt;
+        if (rp.life >= rp.maxLife) this.ripples.splice(i, 1);
+      }
+    },
+
+    render(t) {
+      if (!this.active || !this.ctx) return;
+      const ctx = this.ctx;
+      const w = this.width;
+      const h = this.height;
+      const horizonY = h * 0.48;
+
+      // Sky gradient
+      const sky = ctx.createLinearGradient(0, 0, 0, horizonY + 20);
+      sky.addColorStop(0, '#050d1a');
+      sky.addColorStop(0.55, '#0f2740');
+      sky.addColorStop(1, '#1d4b64');
+      ctx.fillStyle = sky;
+      ctx.fillRect(0, 0, w, h);
+
+      // Stars
+      for (const s of this.stars) {
+        const alpha = 0.35 + 0.55 * Math.sin(t * 1.8 + s.phase);
+        ctx.fillStyle = `rgba(224, 242, 254, ${alpha})`;
+        ctx.beginPath();
+        ctx.arc(s.nx * w, s.ny * h, s.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Moon & warm coastal horizon glow
+      const mx = w * 0.78;
+      const my = h * 0.23;
+      const aura = ctx.createRadialGradient(mx, my, 10, mx, my, 210);
+      aura.addColorStop(0, 'rgba(254, 243, 199, 0.42)');
+      aura.addColorStop(0.45, 'rgba(224, 169, 79, 0.16)');
+      aura.addColorStop(1, 'rgba(15, 39, 64, 0)');
+      ctx.fillStyle = aura;
+      ctx.beginPath();
+      ctx.arc(mx, my, 210, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#fef3c7';
+      ctx.beginPath();
+      ctx.arc(mx, my, 24, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Distant headland silhouette
+      ctx.fillStyle = '#0c1f33';
+      ctx.beginPath();
+      ctx.moveTo(0, horizonY);
+      ctx.lineTo(w * 0.18, horizonY - 46);
+      ctx.lineTo(w * 0.36, horizonY - 12);
+      ctx.lineTo(w * 0.65, horizonY - 8);
+      ctx.lineTo(w * 0.85, horizonY - 52);
+      ctx.lineTo(w, horizonY - 24);
+      ctx.lineTo(w, horizonY + 12);
+      ctx.lineTo(0, horizonY + 12);
+      ctx.closePath();
+      ctx.fill();
+
+      // Ocean base
+      const sea = ctx.createLinearGradient(0, horizonY, 0, h);
+      sea.addColorStop(0, '#0f566e');
+      sea.addColorStop(0.45, '#09344b');
+      sea.addColorStop(1, '#041321');
+      ctx.fillStyle = sea;
+      ctx.fillRect(0, horizonY, w, h - horizonY);
+
+      // Moon reflection shimmer column on ocean
+      for (let i = 0; i < 14; i++) {
+        const ry = horizonY + 12 + i * ((h - horizonY) / 15);
+        const rw = 64 - i * 2 + Math.sin(t * 2.5 + i) * 14;
+        const rx = mx + Math.sin(t * 1.9 + i * 0.7) * 16;
+        ctx.fillStyle = `rgba(253, 230, 138, ${0.2 - i * 0.011})`;
+        ctx.fillRect(rx - rw * 0.5, ry, rw, 3.5);
+      }
+
+      // Layered animated ocean waves
+      const waveConfigs = [
+        { yOff: 12, amp: 8, freq: 0.012, speed: 1.2, fill: 'rgba(20, 118, 146, 0.35)', stroke: 'rgba(125, 211, 252, 0.25)' },
+        { yOff: 58, amp: 12, freq: 0.009, speed: 1.65, fill: 'rgba(12, 82, 110, 0.48)', stroke: 'rgba(165, 243, 252, 0.35)' },
+        { yOff: 118, amp: 16, freq: 0.007, speed: 2.1, fill: 'rgba(7, 46, 70, 0.65)', stroke: 'rgba(186, 230, 253, 0.45)' },
+      ];
+      for (const wc of waveConfigs) {
+        const base = horizonY + wc.yOff;
+        ctx.fillStyle = wc.fill;
+        ctx.strokeStyle = wc.stroke;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(0, h);
+        for (let x = 0; x <= w; x += 24) {
+          const y = base + Math.sin(x * wc.freq + t * wc.speed) * wc.amp + Math.cos(x * wc.freq * 1.7 - t * 0.9) * (wc.amp * 0.4);
+          ctx.lineTo(x, y);
+        }
+        ctx.lineTo(w, h);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+
+      // Interactive click ripples on the menu ocean
+      for (const rp of this.ripples) {
+        const alpha = 1 - rp.life / rp.maxLife;
+        ctx.save();
+        ctx.globalAlpha = alpha * 0.75;
+        ctx.strokeStyle = '#7dd3fc';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.ellipse(rp.x, rp.y, rp.r, rp.r * 0.4, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+    },
+  };
+
+  // =========================================================================
+  // 13. Main Game Engine & UI Coordinator
   // =========================================================================
   const GameEngine = {
     canvas: null,
@@ -1909,6 +2093,19 @@
       this.canvas.height = LOGICAL_HEIGHT;
       this.ctx = this.canvas.getContext('2d');
 
+      // Menu DOM refs
+      this.elIntroMenu = document.getElementById('intro-menu');
+      this.elGameWrapper = document.getElementById('game-wrapper');
+      this.elMenuLevelList = document.getElementById('menu-level-list');
+      this.elMenuSelectedDesc = document.getElementById('menu-selected-desc');
+      this.elMenuPlayLabel = document.getElementById('menu-play-label');
+      this.elMenuSoundBtn = document.getElementById('menu-btn-sound');
+      this.elMenuSoundIcon = document.getElementById('menu-sound-icon');
+      this.elMenuSoundText = document.getElementById('menu-sound-text');
+      this.elMenuVolume = document.getElementById('menu-volume');
+      this.elInstructionsModal = document.getElementById('instructions-modal');
+
+      // Gameplay DOM refs
       this.elLevel = document.getElementById('ui-level');
       this.elPressure = document.getElementById('ui-pressure');
       this.elScore = document.getElementById('ui-score');
@@ -1922,32 +2119,129 @@
       this.elOverlayMetrics = document.getElementById('overlay-metrics');
       this.btnOverlayPrimary = document.getElementById('btn-overlay-primary');
       this.btnOverlaySecondary = document.getElementById('btn-overlay-secondary');
+      this.btnOverlayMenu = document.getElementById('btn-overlay-menu');
 
+      // Menu button bindings
+      document.getElementById('menu-btn-play').addEventListener('click', () => {
+        this.launchSelectedLevel();
+      });
+
+      document.getElementById('menu-btn-instructions').addEventListener('click', () => {
+        this.openInstructions();
+      });
+
+      document.getElementById('btn-close-instructions').addEventListener('click', () => {
+        this.closeInstructions();
+      });
+
+      document.getElementById('btn-inst-back').addEventListener('click', () => {
+        this.closeInstructions();
+      });
+
+      document.getElementById('btn-inst-play').addEventListener('click', () => {
+        this.closeInstructions();
+        this.launchSelectedLevel();
+      });
+
+      document.getElementById('menu-btn-restart').addEventListener('click', () => {
+        GameState.score = 0;
+        GameState.selectedLevelIndex = 0;
+        this.renderLevelSelector();
+        this.launchSelectedLevel();
+      });
+
+      this.elMenuSoundBtn.addEventListener('click', () => this.toggleMute());
+      this.elMenuVolume.addEventListener('input', (e) => {
+        GameState.sound.volume = clamp(Number(e.target.value) / 100, 0, 1);
+        if (GameState.sound.volume > 0 && GameState.sound.muted) {
+          GameState.sound.muted = false;
+        }
+        this.syncSoundUI();
+      });
+
+      // In-game button bindings
+      document.getElementById('btn-menu').addEventListener('click', () => this.returnToMenu());
+      this.btnOverlayMenu.addEventListener('click', () => this.returnToMenu());
       document.getElementById('btn-pause').addEventListener('click', () => this.togglePause());
       document.getElementById('btn-restart').addEventListener('click', () => this.restartLevel());
       this.elSoundBtn.addEventListener('click', () => this.toggleMute());
 
+      MenuOceanSystem.init(document.getElementById('menu-ocean-canvas'));
       InputSystem.init(this.canvas);
       LevelSystem.loadLevel(0);
-      this.showOverlay(
-        'HARBOR LOCK ENGINEERING',
-        'HALYCON CAPSTON',
-        'Operate the dockside capstan to haul heavy barges safely into the Berth Zone. Balance chain tension, currents, and hydraulic pressure!',
-        'LAUNCH SHIFT',
-        () => this.startGame()
-      );
+      this.renderLevelSelector();
+      this.syncSoundUI();
+      this.showMenuImmediate();
 
       this.lastTime = performance.now();
       requestAnimationFrame((t) => this.loop(t));
     },
 
-    startGame() {
-      SoundSystem.ensureContext();
-      GameState.score = 0;
-      LevelSystem.loadLevel(0);
-      GameState.status = 'playing';
+    renderLevelSelector() {
+      this.elMenuLevelList.innerHTML = '';
+      LevelSystem.levels.forEach((lvl, idx) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        const cleared = Boolean(GameState.clearedLevels[lvl.id]);
+        btn.className = 'level-pill' + (idx === GameState.selectedLevelIndex ? ' selected' : '');
+        btn.innerHTML = `
+          <span class="level-pill-num">SHIFT ${lvl.id} ${cleared ? '✓' : ''}</span>
+          <span class="level-pill-name">${lvl.name}</span>
+        `;
+        btn.addEventListener('click', () => {
+          GameState.selectedLevelIndex = idx;
+          SoundSystem.ratchetClick(1.2);
+          this.renderLevelSelector();
+        });
+        this.elMenuLevelList.appendChild(btn);
+      });
+
+      const sel = LevelSystem.levels[GameState.selectedLevelIndex] || LevelSystem.levels[0];
+      this.elMenuSelectedDesc.textContent = `Shift ${sel.id}: ${sel.name}`;
+      this.elMenuPlayLabel.textContent = `PLAY SHIFT ${sel.id}`;
+    },
+
+    openInstructions() {
+      SoundSystem.ratchetClick(1.1);
+      this.elInstructionsModal.classList.remove('hidden');
+    },
+
+    closeInstructions() {
+      this.elInstructionsModal.classList.add('hidden');
+    },
+
+    showMenuImmediate() {
+      GameState.status = 'title';
+      this.elIntroMenu.classList.remove('view-hidden');
+      this.elGameWrapper.classList.add('view-hidden');
+      MenuOceanSystem.setActive(true);
+    },
+
+    returnToMenu() {
       this.elOverlay.classList.add('hidden');
+      GameState.status = 'title';
+      this.renderLevelSelector();
+      this.elGameWrapper.classList.add('view-hidden');
+      this.elIntroMenu.classList.remove('view-hidden');
+      MenuOceanSystem.setActive(true);
+    },
+
+    launchSelectedLevel() {
+      SoundSystem.ensureContext();
+      SoundSystem.brakeToggle(false);
+      LevelSystem.loadLevel(GameState.selectedLevelIndex);
+      this.elOverlay.classList.add('hidden');
+      this.elIntroMenu.classList.add('view-hidden');
+      this.elGameWrapper.classList.remove('view-hidden');
+      MenuOceanSystem.setActive(false);
+      GameState.status = 'playing';
       this.syncHUD();
+    },
+
+    startGame() {
+      GameState.score = 0;
+      GameState.selectedLevelIndex = 0;
+      this.launchSelectedLevel();
     },
 
     restartLevel() {
@@ -1959,6 +2253,7 @@
 
     nextLevel() {
       if (GameState.levelIndex + 1 < LevelSystem.levels.length) {
+        GameState.selectedLevelIndex = GameState.levelIndex + 1;
         LevelSystem.loadLevel(GameState.levelIndex + 1);
         GameState.status = 'playing';
         this.elOverlay.classList.add('hidden');
@@ -1991,13 +2286,27 @@
 
     toggleMute() {
       GameState.sound.muted = !GameState.sound.muted;
-      this.elSoundBtn.textContent = GameState.sound.muted ? '🔇' : '🔊';
+      this.syncSoundUI();
+      if (!GameState.sound.muted) {
+        SoundSystem.brakeToggle(false);
+      }
+    },
+
+    syncSoundUI() {
+      const icon = GameState.sound.muted ? '🔇' : '🔊';
+      this.elSoundBtn.textContent = icon;
+      this.elMenuSoundIcon.textContent = icon;
+      this.elMenuSoundText.textContent = GameState.sound.muted ? 'Sound: OFF' : 'Sound: ON';
+      this.elMenuSoundBtn.classList.toggle('muted', GameState.sound.muted);
+      this.elMenuVolume.value = String(Math.round(GameState.sound.volume * 100));
     },
 
     triggerLevelClear() {
       const hullBonus = GameState.barge.hullIntegrity * 3;
       const timeBonus = Math.max(0, Math.round(180 - GameState.levelTime * 3));
       GameState.score += 250 + hullBonus + timeBonus;
+      const lvl = LevelSystem.getCurrentLevel();
+      GameState.clearedLevels[lvl.id] = true;
       SoundSystem.levelClear();
 
       const isFinal = GameState.levelIndex === LevelSystem.levels.length - 1;
@@ -2087,7 +2396,10 @@
       this.lastTime = now;
       GameState.elapsedTime += dt;
 
-      if (GameState.status === 'playing') {
+      if (GameState.status === 'title') {
+        MenuOceanSystem.update(dt);
+        MenuOceanSystem.render(GameState.elapsedTime);
+      } else if (GameState.status === 'playing') {
         GameState.levelTime += dt;
         WaterSystem.update(dt, GameState.elapsedTime);
         CapstanSystem.update(dt);
@@ -2100,13 +2412,14 @@
           this.triggerLevelClear();
         }
         this.syncHUD();
+        Renderer.render(this.ctx);
       } else {
-        // Keep ambient harbor waves gently moving behind title/pause overlays
+        // Keep ambient harbor waves gently moving behind pause/end overlays
         WaterSystem.update(dt, GameState.elapsedTime);
         ChainSystem.update(dt);
+        Renderer.render(this.ctx);
       }
 
-      Renderer.render(this.ctx);
       requestAnimationFrame((t) => this.loop(t));
     },
   };
@@ -2124,6 +2437,7 @@
     PhysicsSystem,
     InputSystem,
     Renderer,
+    MenuOceanSystem,
     GameEngine,
   };
 
