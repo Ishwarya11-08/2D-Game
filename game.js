@@ -263,6 +263,9 @@
       if (GameState.sound.volume > 0 && GameState.sound.muted) {
         GameState.sound.muted = false;
       }
+      if (GameState.sound.volume > 0 && !GameState.sound.muted) {
+        this.ensureContext();
+      }
       this.syncMasterGain();
     },
 
@@ -820,6 +823,7 @@
       GameState.barge.momentumY = 0;
       GameState.barge.hullIntegrity = 100;
       GameState.barge.dockedTime = 0;
+      GameState.barge._wasInBerth = false;
       GameState.barge.requiredDockTime = lvl.requiredDockTime || 1.6;
       GameState.barge.berthMinX = lvl.berthMinX;
       GameState.barge.berthMaxX = lvl.berthMaxX;
@@ -1361,6 +1365,7 @@
             ed.state = 'dormant';
             continue;
           }
+          const prevState = ed.state;
           const actT = ed.activationTime || 0;
           const warnWin = ed.warningDuration || 1.8;
           if (tClock < actT) {
@@ -1374,6 +1379,9 @@
           } else {
             ed.state = 'active';
             ed.timeRemaining = 0;
+            if (prevState !== 'active') {
+              SoundSystem.eddyActivate(Boolean(ed.moving));
+            }
           }
 
           if (ed.state === 'active' && ed.moving) {
@@ -1524,6 +1532,7 @@
       }
       ch.ratchetOffset += deltaPx * 0.05;
       SoundSystem.ratchetClick(deltaPx < 0 ? 1.2 : 0.85);
+      SoundSystem.chainRattle(0.75);
       GameEngine.showFeedback(deltaPx < 0 ? '⚙ CHAIN SHORTENED' : '◀ CHAIN PAID OUT');
     },
 
@@ -1631,6 +1640,9 @@
               cap.ratchetLocked = true;
             } else {
               cap.ratchetLocked = false;
+              if (!cap.pawlLifted && cap.angularVelocity > 0.25 && chain.tension > 0.86) {
+                SoundSystem.chainRattle(1.2);
+              }
             }
 
             cap.angularVelocity = clamp(cap.angularVelocity, -maxHaulSpeed, 5.5);
@@ -1643,6 +1655,12 @@
             chain.minLength,
             chain.maxLength
           );
+          if (Math.abs(cap.angularVelocity) > 0.35) {
+            SoundSystem.capstanCreak(cap.angularVelocity);
+            if (isSel && inp.slack && cap.angularVelocity > 0.35) {
+              SoundSystem.chainRattle(1);
+            }
+          }
         }
 
         // Incremental toothed ratchet click & pawl bounce on each gear tooth boundary
@@ -1993,6 +2011,7 @@
       }
       ch.snagCount = snags;
       GameState.collisions.chainSnags = snags;
+      if (snags > 0) SoundSystem.chainRattle(1);
 
       // Compute actual path length along deformed chain (captures snagging tension too!)
       let pathLen = 0;
@@ -2010,6 +2029,9 @@
           ? clamp(effectiveStretch / 42 + snagBonus, 0, 1)
           : snagBonus;
       ch.tension = lerp(ch.tension, targetTension, clamp(dt * 12, 0, 1));
+      if (ch.tension > 0.74) {
+        SoundSystem.mechanicalStrain(ch.tension);
+      }
 
       // 3. Update interconnecting Verlet chains between capstan nodes
       const capNodes = GameState.capstans;
@@ -2172,9 +2194,12 @@
       b.x += b.vx * dt;
       b.y = clamp(b.y + b.vy * dt, 260, 485);
 
-      // Wake disturbance, bow foam & stern funnel smoke plumes
+      // Wake disturbance, bow foam, water lapping & stern funnel smoke plumes
       if (Math.abs(b.vx) > 22) {
         WaterSystem.disturb(b.x - b.width * 0.42, b.vx * 0.18 * dt, 24);
+        if (Math.abs(b.vx) > 28) {
+          SoundSystem.waterLap(clamp(Math.abs(b.vx) / 70, 0.4, 1.3));
+        }
         if (Math.random() < 0.45) {
           const bowDir = b.vx < 0 ? -1 : 1;
           FxSystem.spawnFoam(b.x + bowDir * b.width * 0.44, WaterSystem.getSurfaceY(b.x) + 2, -b.vx * 0.25, 2);
@@ -2199,6 +2224,7 @@
         !ch.snapped;
 
       if (inBerth) {
+        if (!b._wasInBerth) SoundSystem.dockLock(false);
         b.dockedTime += dt;
         if (Math.random() < 0.25) {
           FxSystem.spawnDockSparks(b.x - b.width * 0.46, b.y - 10, 1);
@@ -2206,6 +2232,7 @@
       } else {
         b.dockedTime = Math.max(0, b.dockedTime - dt * 0.8);
       }
+      b._wasInBerth = inBerth;
     },
   };
 
@@ -2622,6 +2649,7 @@
             if (rIdx === 0 && b.vx < -48) {
               const impact = Math.abs(b.vx);
               b.hullIntegrity = Math.max(0, b.hullIntegrity - Math.round(impact * 0.25));
+              SoundSystem.metalImpact(clamp(impact / 70, 0.7, 1.5));
               SoundSystem.collision();
               this.triggerShake(0.22, 6);
               WaterSystem.disturb(b.x - b.width * 0.45, 80, 40);
@@ -2731,6 +2759,7 @@
               obs.hitCooldown = 0.65;
               b.hullIntegrity = Math.max(0, b.hullIntegrity - 16);
               GameState.pressure.value = clamp(GameState.pressure.value + 16, 0, 100);
+              SoundSystem.metalImpact(1.25);
               SoundSystem.collision();
               this.triggerShake(0.22, 6);
               WaterSystem.disturb(obs.x, 90, 38);
@@ -2760,7 +2789,11 @@
           obs.hitCooldown = 0.75;
           b.hullIntegrity = Math.max(0, b.hullIntegrity - hullDmg);
           GameState.pressure.value = clamp(GameState.pressure.value + pressureSpike, 0, 100);
-          SoundSystem.collision();
+          if (obs.type === 'buoy') {
+            SoundSystem.metalImpact(0.85);
+          } else {
+            SoundSystem.collision();
+          }
           this.triggerShake(0.2, 5);
           WaterSystem.disturb(obs.x, 75, 34);
           b.vx = -b.vx * 0.4 - hit.nx * 42;
@@ -5313,6 +5346,7 @@
       this.elSwitchLabel = document.getElementById('ctrl-switch-label');
       this.elFeedback = document.getElementById('interaction-feedback');
       this.elSoundBtn = document.getElementById('btn-sound');
+      this.elVolume = document.getElementById('ui-volume');
 
       this.elOverlay = document.getElementById('overlay-screen');
       this.elOverlayKicker = document.getElementById('overlay-kicker');
@@ -5353,10 +5387,7 @@
 
       this.elMenuSoundBtn.addEventListener('click', () => this.toggleMute());
       this.elMenuVolume.addEventListener('input', (e) => {
-        GameState.sound.volume = clamp(Number(e.target.value) / 100, 0, 1);
-        if (GameState.sound.volume > 0 && GameState.sound.muted) {
-          GameState.sound.muted = false;
-        }
+        SoundSystem.setVolume(Number(e.target.value) / 100);
         this.syncSoundUI();
       });
 
@@ -5366,6 +5397,12 @@
       document.getElementById('btn-pause').addEventListener('click', () => this.togglePause());
       document.getElementById('btn-restart').addEventListener('click', () => this.restartLevel());
       this.elSoundBtn.addEventListener('click', () => this.toggleMute());
+      if (this.elVolume) {
+        this.elVolume.addEventListener('input', (e) => {
+          SoundSystem.setVolume(Number(e.target.value) / 100);
+          this.syncSoundUI();
+        });
+      }
 
       MenuOceanSystem.init(document.getElementById('menu-ocean-canvas'));
       InputSystem.init(this.canvas);
@@ -5503,7 +5540,7 @@
     },
 
     toggleMute() {
-      GameState.sound.muted = !GameState.sound.muted;
+      SoundSystem.setMuted(!GameState.sound.muted);
       this.syncSoundUI();
       if (!GameState.sound.muted) {
         SoundSystem.brakeToggle(false);
@@ -5518,7 +5555,9 @@
       this.elMenuSoundIcon.textContent = icon;
       this.elMenuSoundText.textContent = GameState.sound.muted ? 'Sound: OFF' : 'Sound: ON';
       this.elMenuSoundBtn.classList.toggle('muted', GameState.sound.muted);
-      this.elMenuVolume.value = String(Math.round(GameState.sound.volume * 100));
+      const pct = String(Math.round(GameState.sound.volume * 100));
+      this.elMenuVolume.value = pct;
+      if (this.elVolume) this.elVolume.value = pct;
     },
 
     triggerLevelClear() {
@@ -5682,6 +5721,7 @@
       const dt = Math.min(0.033, (now - this.lastTime) / 1000);
       this.lastTime = now;
       GameState.elapsedTime += dt;
+      SoundSystem.updateAmbience(dt);
 
       if (GameState.status === 'title') {
         MenuOceanSystem.update(dt);
