@@ -4109,7 +4109,18 @@
       ctx.save();
       ctx.rotate(cap.angle);
 
-      // 6 Wooden Handspikes (Mechanical Handles)
+      // 6 Wooden Handspikes (Mechanical Handles + motion trail when briskly spinning)
+      if (Math.abs(cap.angularVelocity) > 0.75) {
+        const dirSign = cap.angularVelocity < 0 ? 1 : -1;
+        ctx.strokeStyle = 'rgba(224, 169, 79, 0.26)';
+        ctx.lineWidth = 3;
+        for (let i = 0; i < 6; i++) {
+          const a = (Math.PI * 2 * i) / 6;
+          ctx.beginPath();
+          ctx.arc(0, 0, r * 1.38, a, a + dirSign * 0.28, dirSign < 0);
+          ctx.stroke();
+        }
+      }
       for (let i = 0; i < 6; i++) {
         const a = (Math.PI * 2 * i) / 6;
         ctx.save();
@@ -4312,9 +4323,55 @@
         ctx.fill();
         ctx.restore();
       }
+
+      // Bow wake foam droplets, funnel smoke plumes & docking celebration sparks
+      const fx = GameState.fx;
+      if (fx) {
+        ctx.fillStyle = 'rgba(224, 242, 254, 0.85)';
+        for (const p of fx.foamParticles) {
+          ctx.save();
+          ctx.globalAlpha = 1 - p.life / p.maxLife;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+
+        ctx.fillStyle = 'rgba(148, 163, 184, 0.45)';
+        for (const p of fx.smokeParticles) {
+          ctx.save();
+          ctx.globalAlpha = (1 - p.life / p.maxLife) * 0.45;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+
+        for (const p of fx.dockParticles) {
+          const a = 1 - p.life / p.maxLife;
+          ctx.save();
+          ctx.globalAlpha = a;
+          ctx.fillStyle = p.color;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.r * (0.6 + 0.4 * a), 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+      }
     },
 
-    drawAtmosphericOverlay(ctx) {
+    drawAtmosphericOverlay(ctx, t = 0) {
+      // Drifting cove sea-mist ribbons near horizon & pier
+      ctx.save();
+      for (let i = 0; i < 3; i++) {
+        const mx = ((t * (12 + i * 5) + i * 280) % (LOGICAL_WIDTH + 220)) - 110;
+        const my = 328 + i * 24;
+        ctx.fillStyle = 'rgba(186, 230, 253, 0.055)';
+        ctx.beginPath();
+        ctx.ellipse(mx, my, 125, 16, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
       // Foreground dark coastal rock silhouettes at bottom corners for framing depth
       ctx.fillStyle = '#09121c';
       ctx.beginPath();
