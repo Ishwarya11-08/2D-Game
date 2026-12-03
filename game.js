@@ -84,7 +84,10 @@
     collisions: {
       inDockingZone: false,
       inEddy: false,
+      chainInEddy: false,
+      eddyWarningActive: false,
       eddyStrength: 0,
+      eddyIntensity: 0,
       rockContact: false,
       capstanContacts: 0,
       chainSnags: 0,
@@ -644,41 +647,74 @@
       w.movingEddies = Boolean(movingEddies);
       w.eddies = [
         {
+          id: 'eddy-inner',
           x: 286,
           baseX: 286,
           y: w.baseY + 14,
-          radius: 42,
-          strength: 16,
+          baseY: w.baseY + 14,
+          radius: 40,
+          dangerRadius: 46,
+          intensity: 0.85,
+          strength: 17,
+          direction: 1,
           dir: 1,
+          activationTime: 0,
+          warningDuration: 1.6,
+          movementPattern: w.movingEddies ? 'receding_sweep' : 'static',
+          driftSpeed: 28,
+          sweepRange: 0,
           active: w.eddiesActive,
           moving: w.movingEddies,
-          driftSpeed: 28,
+          state: w.eddiesActive ? 'active' : 'dormant',
+          timeRemaining: 0,
           phase: 0.2,
         },
         {
+          id: 'eddy-mid',
           x: 548,
           baseX: 548,
           y: w.baseY + 16,
-          radius: 46,
-          strength: 20,
+          baseY: w.baseY + 16,
+          radius: 44,
+          dangerRadius: 52,
+          intensity: 1.0,
+          strength: 21,
+          direction: -1,
           dir: -1,
+          activationTime: 0,
+          warningDuration: 1.8,
+          movementPattern: w.movingEddies ? 'pendulum_surge' : 'static',
+          driftSpeed: 34,
+          sweepRange: 92,
           active: w.eddiesActive,
           moving: w.movingEddies,
-          driftSpeed: 34,
+          state: w.eddiesActive ? 'active' : 'dormant',
+          timeRemaining: 0,
           phase: 2.1,
         },
       ];
       if (w.movingEddies) {
         w.eddies.push({
+          id: 'eddy-outer',
           x: 710,
           baseX: 710,
           y: w.baseY + 14,
-          radius: 44,
-          strength: 23,
+          baseY: w.baseY + 14,
+          radius: 46,
+          dangerRadius: 56,
+          intensity: 1.2,
+          strength: 25,
+          direction: 1,
           dir: 1,
+          activationTime: 2.0,
+          warningDuration: 2.0,
+          movementPattern: 'spiral_drift',
+          driftSpeed: 38,
+          sweepRange: 30,
           active: w.eddiesActive,
           moving: true,
-          driftSpeed: 38,
+          state: w.eddiesActive ? 'warning' : 'dormant',
+          timeRemaining: 2.0,
           phase: 4.0,
         });
       }
@@ -708,9 +744,26 @@
       const tidalShift = Math.sin(time * w.shiftFreq) * w.shiftAmp;
       const surgePulse = Math.cos(time * w.surgeFreq + x * 0.007) * w.surgeAmp;
       const eddyWave = Math.sin(time * 1.35 - x * 0.014) * (w.waveAmp * 0.55);
-      const vx = w.currentSpeed + tidalShift + surgePulse + eddyWave;
+      let vx = w.currentSpeed + tidalShift + surgePulse + eddyWave;
       const slope = this.getSurfaceSlope(x);
-      const vy = slope * 26 + Math.cos(time * w.waveFreq + x * 0.015) * (w.waveAmp * 0.4);
+      let vy = slope * 26 + Math.cos(time * w.waveFreq + x * 0.015) * (w.waveAmp * 0.4);
+
+      // Dynamic spiral current forces injected by active moon-tide eddies
+      if (w.eddiesActive && w.eddies && w.eddies.length) {
+        for (const ed of w.eddies) {
+          if (!ed.active || ed.state !== 'active') continue;
+          const reach = (ed.dangerRadius || ed.radius) * 1.35;
+          const dx = x - ed.x;
+          if (Math.abs(dx) < reach) {
+            const factor = 1 - Math.abs(dx) / reach;
+            const rotDir = ed.direction ?? ed.dir ?? 1;
+            const inten = ed.intensity ?? 1;
+            vx += (rotDir * Math.sin(time * 2.8 + dx * 0.07) * 0.45 + 0.6) * ed.strength * inten * factor;
+            vy += rotDir * Math.cos(time * 3.1 + dx * 0.08) * ed.strength * 0.36 * factor;
+          }
+        }
+      }
+
       return {
         x: vx,
         y: vy,
@@ -818,14 +871,54 @@
         if (fp.x < 180) fp.x = 852;
       }
 
-      // Advance receding moon-tide eddies as moving channel hazards (Shifts 4-5)
+      // Advance receding moon-tide eddies with activation states & distinct movement patterns
+      let anyWarning = false;
       if (w.eddiesActive && w.eddies && w.eddies.length) {
+        const tClock = GameState.levelTime > 0 ? GameState.levelTime : time;
         for (const ed of w.eddies) {
-          if (!ed.active || !ed.moving) continue;
-          ed.x += (ed.driftSpeed || 30) * dt;
-          if (ed.x > 825) ed.x = 225;
-          ed.y = this.getSurfaceY(ed.x) + 14;
+          if (!ed.active) {
+            ed.state = 'dormant';
+            continue;
+          }
+          const actT = ed.activationTime || 0;
+          const warnWin = ed.warningDuration || 1.8;
+          if (tClock < actT) {
+            ed.timeRemaining = Math.max(0, actT - tClock);
+            if (tClock >= actT - warnWin) {
+              ed.state = 'warning';
+              anyWarning = true;
+            } else {
+              ed.state = 'dormant';
+            }
+          } else {
+            ed.state = 'active';
+            ed.timeRemaining = 0;
+          }
+
+          if (ed.state === 'active' && ed.moving) {
+            const pattern = ed.movementPattern || 'receding_sweep';
+            if (pattern === 'receding_sweep') {
+              ed.x += (ed.driftSpeed || 28) * dt;
+              if (ed.x > 825) ed.x = 225;
+              ed.y = this.getSurfaceY(ed.x) + 14;
+            } else if (pattern === 'pendulum_surge') {
+              const range = ed.sweepRange || 92;
+              ed.x = clamp(ed.baseX + Math.sin(tClock * 1.15 + ed.phase) * range, 225, 825);
+              ed.y = this.getSurfaceY(ed.x) + 14 + Math.cos(tClock * 2.2 + ed.phase) * 4;
+            } else if (pattern === 'spiral_drift') {
+              ed.baseX += (ed.driftSpeed || 36) * 0.72 * dt;
+              if (ed.baseX > 820) ed.baseX = 240;
+              const orbitR = ed.sweepRange || 28;
+              ed.x = clamp(ed.baseX + Math.cos(tClock * 2.4 + ed.phase) * orbitR, 225, 830);
+              ed.y = this.getSurfaceY(ed.x) + 12 + Math.sin(tClock * 2.4 + ed.phase) * 7;
+            }
+          } else {
+            ed.y = this.getSurfaceY(ed.x) + 14;
+          }
         }
+      }
+      if (GameState.collisions) {
+        GameState.collisions.eddyWarningActive = anyWarning;
       }
       if (GameState.advanced && GameState.advanced.isAdvanced) {
         GameState.advanced.currentSurgeActive = w.currentVector.x > 30;
@@ -1295,6 +1388,9 @@
       const segLen = ch.currentLength / count;
 
       // 1. Verlet integration for main anchor chain links
+      let chainInEddy = false;
+      let chainEddyStress = 0;
+      const wState = GameState.water;
       for (let i = 1; i < count; i++) {
         const pt = ch.links[i];
         const vx = (pt.x - pt.oldX);
@@ -1304,9 +1400,36 @@
 
         const waterY = WaterSystem.getSurfaceY(pt.x);
         const submerged = pt.y > waterY;
-        const damping = submerged ? 0.88 : 0.96;
+        let damping = submerged ? 0.88 : 0.96;
         const gravity = submerged ? 175 : 460;
         const currentPush = submerged ? current * 0.35 : 0;
+        let eddyDispX = 0;
+        let eddyDispY = 0;
+
+        // Check if chain link entered an active moon-tide eddy danger radius
+        if (wState.eddiesActive && wState.eddies && wState.eddies.length) {
+          for (const ed of wState.eddies) {
+            if (!ed.active || ed.state !== 'active') continue;
+            const dRad = ed.dangerRadius || ed.radius;
+            const dx = pt.x - ed.x;
+            const dy = pt.y - ed.y;
+            const dSq = dx * dx + dy * dy;
+            if (dSq < dRad * dRad) {
+              chainInEddy = true;
+              const d = Math.sqrt(dSq) || 1;
+              const falloff = 1 - d / dRad;
+              const rotDir = ed.direction ?? ed.dir ?? 1;
+              const inten = ed.intensity ?? 1;
+              // Spiral tangential swirl + extra water drag & seaward pull
+              const tx = -dy / d;
+              const ty = dx / d;
+              eddyDispX += (tx * rotDir * 28 + 18) * inten * falloff * stepDt;
+              eddyDispY += (ty * rotDir * 22 + 12) * inten * falloff * stepDt;
+              damping *= 0.86;
+              chainEddyStress = Math.max(chainEddyStress, 0.12 * inten);
+            }
+          }
+        }
 
         // Subtle mechanical ratchet jitter when hauling under tension
         const sel = CapstanSystem.getSelected();
@@ -1315,9 +1438,26 @@
             ? (Math.sin(GameState.elapsedTime * 42 + i) * 18 * ch.tension)
             : 0;
 
-        pt.x += vx * damping + currentPush * stepDt * stepDt * 8;
-        pt.y += vy * damping + (gravity + ratchetJitter) * stepDt * stepDt;
+        pt.x += vx * damping + currentPush * stepDt * stepDt * 8 + eddyDispX;
+        pt.y += vy * damping + (gravity + ratchetJitter) * stepDt * stepDt + eddyDispY;
       }
+
+      // Segment-based sweep check against active eddy danger radii
+      if (wState.eddiesActive && wState.eddies && wState.eddies.length) {
+        for (const ed of wState.eddies) {
+          if (!ed.active || ed.state !== 'active') continue;
+          const dRad = ed.dangerRadius || ed.radius;
+          for (let i = 0; i < count; i++) {
+            const eHit = PhysicsSystem.segmentVsCircle(ch.links[i], ch.links[i + 1], { x: ed.x, y: ed.y, r: dRad });
+            if (eHit.hit) {
+              chainInEddy = true;
+              chainEddyStress = Math.max(chainEddyStress, 0.12 * (ed.intensity ?? 1));
+              break;
+            }
+          }
+        }
+      }
+      GameState.collisions.chainInEddy = chainInEddy;
 
       // 2. Iterative distance constraint solver + environmental collisions
       let snags = 0;
@@ -1383,7 +1523,7 @@
       }
       const straightDist = Math.hypot(p1.x - p0.x, p1.y - p0.y);
       const effectiveStretch = Math.max(straightDist, pathLen * 0.99) - ch.currentLength;
-      const snagBonus = snags > 0 ? Math.min(0.25, snags * 0.05) : 0;
+      const snagBonus = (snags > 0 ? Math.min(0.25, snags * 0.05) : 0) + chainEddyStress;
       const targetTension =
         effectiveStretch > 0
           ? clamp(effectiveStretch / 42 + snagBonus, 0, 1)
@@ -1624,9 +1764,13 @@
 
       const cVec = WaterSystem.getCurrentVector(b.x, GameState.elapsedTime);
       const massFactor = b.mass / 2.2;
+      const cols = GameState.collisions;
       const eddyLoadFactor = adv && adv.eddyResistance ? adv.eddyResistance * 0.45 : 0;
       const currentStress = 0.8 + clamp(Math.max(0, cVec.x) / 36, 0, 0.75) + eddyLoadFactor;
       const tensionStress = ch.tension * 1.15 + ch.snagCount * 0.06;
+      const eddyDirectPressure =
+        (cols.inEddy ? 8.5 * (cols.eddyIntensity || 1) : 0) +
+        (cols.chainInEddy ? 5.5 : 0);
 
       let maxNodePressure = 0;
       for (let i = 0; i < nodes.length; i++) {
@@ -1639,12 +1783,13 @@
         const brakeStrain = cap.brakeEngaged ? ch.tension * 0.25 : 0;
         const singleNodeHeatMult = isSel && adv && adv.isAdvanced ? adv.loadConcentration : 1;
 
-        // Pressure increases from capstan resistance, chain tension, barge weight, and current
+        // Pressure increases from capstan resistance, chain tension, barge weight, current, and eddy capture
         const build =
           (capstanResistance * (0.65 + tensionStress) * singleNodeHeatMult + brakeStrain) *
           massFactor *
           currentStress *
-          lvl.pressureBuildRate;
+          lvl.pressureBuildRate +
+          (isSel ? eddyDirectPressure : 0);
 
         // Pressure decreases when releasing the ratchet (Slack / pawl lifted), idling, or redistributing load to another node
         let cool = 6;
@@ -2008,30 +2153,38 @@
         if (b.vx > 0) b.vx = -Math.abs(b.vx) * 0.3;
       }
 
-      // 3. Barge vs. Tidepool Eddies (Circular vs. Rectangular interaction)
+      // 3. Barge vs. Moon-Tide Eddies (Circular vs. Rectangular interaction)
       const updatedRect = this.getBargeRect(b);
+      cols.eddyIntensity = 0;
       if (GameState.advanced) GameState.advanced.eddyResistance = 0;
       for (const eddy of GameState.water.eddies) {
-        if (!eddy.active) continue;
-        const eddyHit = this.circleVsRect({ x: eddy.x, y: eddy.y, r: eddy.radius }, updatedRect);
+        if (!eddy.active || eddy.state !== 'active') continue;
+        const dRad = eddy.dangerRadius || eddy.radius;
+        const eddyHit = this.circleVsRect({ x: eddy.x, y: eddy.y, r: dRad }, updatedRect);
         if (eddyHit.hit) {
+          const rotDir = eddy.direction ?? eddy.dir ?? 1;
+          const inten = eddy.intensity ?? 1;
           cols.inEddy = true;
           cols.eddyStrength = eddy.strength;
+          cols.eddyIntensity = Math.max(cols.eddyIntensity, inten);
           cols.lastContactType = eddy.moving ? 'receding_moon_eddy' : 'tidepool_eddy';
-          const dragGain = eddy.moving ? 0.92 : 0.55;
-          b.angularVel += eddy.dir * (eddy.moving ? 0.42 : 0.28) * dt;
-          // Moving receding eddies push seaward strongly and raise mechanical drag resistance
-          b.vx += (eddy.moving ? Math.abs(eddy.strength) * dragGain : eddy.dir * eddy.strength * dragGain) * dt;
-          b.vy += Math.sin(time * 5 + eddy.x) * (eddy.moving ? 19 : 14) * dt;
+
+          // Apply additional hydrodynamic drag, swirl displacement, and pitch torque
+          const dragDecay = Math.max(0, 1 - 1.35 * inten * dt);
+          b.vx *= dragDecay;
+          const dispPush = eddy.moving ? Math.abs(eddy.strength) * 0.95 : rotDir * eddy.strength * 0.58;
+          b.vx += dispPush * dt;
+          b.vy += Math.sin(time * 5.2 + eddy.x) * (eddy.moving ? 22 : 14) * inten * dt;
+          b.angularVel += rotDir * (eddy.moving ? 0.46 : 0.28) * inten * dt;
           if (GameState.advanced) {
             GameState.advanced.eddyResistance = clamp(
-              GameState.advanced.eddyResistance + eddy.strength * 0.025,
+              GameState.advanced.eddyResistance + eddy.strength * 0.025 * inten,
               0,
-              0.85
+              0.9
             );
           }
-          if (Math.random() < 0.08) {
-            WaterSystem.spawnRipple(eddy.x + (Math.random() - 0.5) * 20, eddy.y - 6, 22);
+          if (Math.random() < 0.1) {
+            WaterSystem.spawnRipple(eddy.x + (Math.random() - 0.5) * 20, eddy.y - 6, 24);
           }
         }
       }
@@ -3331,36 +3484,99 @@
         ctx.restore();
       }
 
-      // Tidepool Eddies (rotating seafoam swirl rings - active on Shifts 2-5; moving on Shifts 4-5)
+      // Moon-Tide Eddies: Pre-activation warning indicators & Archimedean spiral water animations
       if (w.eddies && w.eddies.length && w.eddiesActive) {
-        const eddyHit = GameState.collisions && GameState.collisions.inEddy;
+        const cols = GameState.collisions || {};
+        const anyHit = cols.inEddy || cols.chainInEddy;
         for (const ed of w.eddies) {
-          if (!ed.active) continue;
+          if (!ed.active || ed.state === 'dormant') continue;
+          const rotDir = ed.direction ?? ed.dir ?? 1;
+          const inten = ed.intensity ?? 1;
+          const dRad = ed.dangerRadius || ed.radius;
+
+          if (ed.state === 'warning') {
+            // Pre-activation warning indicator: pulsing hazard perimeter & countdown
+            const pulse = 0.5 + 0.5 * Math.sin(t * 9);
+            ctx.save();
+            ctx.translate(ed.x, ed.y);
+            ctx.scale(1, 0.42);
+            ctx.strokeStyle = `rgba(251, 191, 36, ${0.45 + 0.45 * pulse})`;
+            ctx.lineWidth = 2.4;
+            ctx.setLineDash([7, 5]);
+            ctx.beginPath();
+            ctx.arc(0, 0, dRad, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.fillStyle = `rgba(251, 113, 133, ${0.14 * pulse})`;
+            ctx.beginPath();
+            ctx.arc(0, 0, dRad * 0.72, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
+
+            ctx.save();
+            ctx.fillStyle = '#fde68a';
+            ctx.font = '800 9px system-ui, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText(`⚠ EDDY ${ed.timeRemaining.toFixed(1)}s`, ed.x, ed.y - 20);
+            ctx.restore();
+            continue;
+          }
+
+          // Active vortex: spiral water arms + danger radius perimeter
           ctx.save();
           ctx.translate(ed.x, ed.y);
-          ctx.scale(1, 0.42);
-          ctx.rotate(t * (ed.moving ? 3.2 : 2.1) * ed.dir);
-          ctx.strokeStyle = eddyHit
-            ? 'rgba(251, 113, 133, 0.85)'
+          ctx.scale(1, 0.44);
+
+          // Faint danger-radius perimeter highlight
+          ctx.strokeStyle = anyHit
+            ? 'rgba(251, 113, 133, 0.72)'
             : ed.moving
-              ? 'rgba(196, 181, 253, 0.72)'
-              : 'rgba(186, 230, 253, 0.46)';
-          ctx.lineWidth = eddyHit ? 2.5 : ed.moving ? 2.1 : 1.7;
-          const rings = ed.moving ? 3 : 2;
-          for (let ring = 0; ring < rings; ring++) {
-            const rr = ed.radius * (0.36 + ring * 0.28);
+              ? 'rgba(196, 181, 253, 0.42)'
+              : 'rgba(125, 211, 252, 0.34)';
+          ctx.lineWidth = anyHit ? 2.1 : 1.3;
+          ctx.setLineDash([5, 5]);
+          ctx.beginPath();
+          ctx.arc(0, 0, dRad, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          // Multi-arm Archimedean spiral water animation
+          ctx.rotate(t * (2.2 + inten * 1.4) * rotDir);
+          ctx.strokeStyle = anyHit
+            ? 'rgba(251, 113, 133, 0.9)'
+            : ed.moving
+              ? 'rgba(216, 180, 254, 0.78)'
+              : 'rgba(186, 230, 253, 0.62)';
+          ctx.lineWidth = anyHit ? 2.4 : 1.85;
+          for (let arm = 0; arm < 2; arm++) {
+            const baseA = arm * Math.PI;
             ctx.beginPath();
-            ctx.arc(0, 0, rr, ring * 1.4, ring * 1.4 + Math.PI * 1.35);
+            const steps = 16;
+            for (let s = 0; s <= steps; s++) {
+              const frac = s / steps;
+              const theta = baseA + frac * Math.PI * 2.4 * rotDir;
+              const sr = 5 + (dRad - 7) * frac;
+              const px = Math.cos(theta) * sr;
+              const py = Math.sin(theta) * sr;
+              if (s === 0) ctx.moveTo(px, py);
+              else ctx.lineTo(px, py);
+            }
             ctx.stroke();
           }
           ctx.restore();
 
           if (ed.moving) {
+            const patLabel =
+              ed.movementPattern === 'pendulum_surge'
+                ? 'SURGE ↔'
+                : ed.movementPattern === 'spiral_drift'
+                  ? 'SPIRAL ↻'
+                  : 'SWEEP →';
             ctx.save();
-            ctx.fillStyle = 'rgba(221, 214, 254, 0.78)';
+            ctx.fillStyle = anyHit ? '#fda4af' : 'rgba(221, 214, 254, 0.85)';
             ctx.font = '800 8px system-ui, sans-serif';
             ctx.textAlign = 'center';
-            ctx.fillText('EDDY →', ed.x, ed.y - 16);
+            ctx.fillText(patLabel, ed.x, ed.y - 18);
             ctx.restore();
           }
         }
@@ -3880,12 +4096,19 @@
       ctx.textAlign = 'left';
       const alertText = adv.recommendedNodeIndex !== -1
         ? `⚡ OVERHEAT RISK • SWITCH NODE (${adv.recommendedNodeIndex + 1}) [TAB]`
-        : GameState.collisions.inEddy
-          ? '🌀 MOON-TIDE EDDY DRAG — VENT / COUNTER!'
-          : adv.currentSurgeActive
-            ? '⚠ TIDE SURGE — BRAKE OR REPOSITION!'
-            : '4-NODE RELAY LOAD BALANCE';
-      ctx.fillStyle = adv.recommendedNodeIndex !== -1 || GameState.collisions.inEddy ? '#fda4af' : '#e0a94f';
+        : GameState.collisions.inEddy || GameState.collisions.chainInEddy
+          ? '🌀 EDDY CAPTURE (+DRAG / +PRESSURE) — REPOSITION!'
+          : GameState.collisions.eddyWarningActive
+            ? '⚠ MOON-TIDE EDDY FORMING — PREPARE TO REPOSITION!'
+            : adv.currentSurgeActive
+              ? '⚠ TIDE SURGE — BRAKE OR REPOSITION!'
+              : '4-NODE RELAY LOAD BALANCE';
+      ctx.fillStyle =
+        adv.recommendedNodeIndex !== -1 || GameState.collisions.inEddy || GameState.collisions.chainInEddy
+          ? '#fda4af'
+          : GameState.collisions.eddyWarningActive
+            ? '#fde68a'
+            : '#e0a94f';
       ctx.fillText(alertText, x + 10, y + 14);
 
       // 4 mini load gauges for capstans A..D
