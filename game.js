@@ -66,9 +66,15 @@
       visualState: 'selected',
       power: 1,
       linkedTo: null,
+      teethCount: 12,
+      pawlBounce: 0,
+      pawlLifted: false,
+      ratchetLocked: true,
+      tensionLimitHit: false,
     },
     capstans: [],
     selectedCapstanIndex: 0,
+    ratchetSparks: [],
 
     chain: {
       linkCount: 28,
@@ -78,6 +84,7 @@
       minLength: 42,
       maxLength: 740,
       tension: 0, // 0..1
+      tensionLimit: 0.96,
       snapped: false,
       ratchetOffset: 0,
       wrappedCoils: 1,
@@ -158,8 +165,20 @@
       osc.stop(now + duration + 0.02);
     },
 
-    ratchetClick(pitchScale = 1) {
-      this.playTone(170 * pitchScale, 0.045, 'square', 0.045, 95);
+    ratchetClick(pitchScale = 1, tension = 0) {
+      // High crisp metallic pawl snap + low drum gear clack
+      const p = clamp(pitchScale, 0.7, 1.8);
+      this.playTone(230 * p, 0.032, 'square', 0.042 + tension * 0.02, 120 * p);
+      this.playTone(96 * p, 0.045, 'triangle', 0.055, 62);
+    },
+
+    ratchetClank() {
+      this.playTone(145, 0.09, 'sawtooth', 0.075, 78);
+      this.playTone(540, 0.05, 'square', 0.035, 310);
+    },
+
+    pawlLift() {
+      this.playTone(310, 0.055, 'triangle', 0.05, 440);
     },
 
     brakeToggle(engaged) {
@@ -333,9 +352,15 @@
         pressure: 0,
         overpressureTimer: 0,
         visualState: idx === 0 ? 'selected' : 'inactive',
+        teethCount: 12,
+        pawlBounce: 0,
+        pawlLifted: false,
+        ratchetLocked: true,
+        tensionLimitHit: false,
       }));
       GameState.selectedCapstanIndex = 0;
       GameState.capstan = GameState.capstans[0];
+      GameState.ratchetSparks = [];
 
       // Reset Barge
       GameState.barge.x = lvl.startX;
@@ -516,6 +541,22 @@
       this.selectNode((GameState.selectedCapstanIndex + dir + len) % len);
     },
 
+    spawnRatchetSparks(cap, count = 4) {
+      const sx = cap.x + cap.radius * 0.78;
+      const sy = cap.y - cap.radius * 0.72;
+      for (let i = 0; i < count; i++) {
+        GameState.ratchetSparks.push({
+          x: sx,
+          y: sy,
+          vx: 25 + Math.random() * 85,
+          vy: -(30 + Math.random() * 85),
+          life: 0,
+          maxLife: 0.22 + Math.random() * 0.18,
+          color: Math.random() < 0.5 ? '#fde047' : '#fb923c',
+        });
+      }
+    },
+
     ratchetStep() {
       const cap = this.getSelected();
       const ch = GameState.chain;
@@ -524,13 +565,24 @@
         SoundSystem.brakeToggle(true);
         return;
       }
-      const stepAngle = -0.38;
+      if (ch.tension >= ch.tensionLimit) {
+        cap.tensionLimitHit = true;
+        this.spawnRatchetSparks(cap, 6);
+        SoundSystem.ratchetClank();
+        GameEngine.showFeedback('⚠ TENSION LIMIT REACHED — EASE OR WAIT');
+        return;
+      }
+      const toothAngle = (Math.PI * 2) / (cap.teethCount || 12);
+      const stepAngle = -toothAngle * (1 - ch.tension * 0.35);
       cap.angle += stepAngle;
-      cap.angularVelocity = -2.8;
+      cap.angularVelocity = -2.8 * (1 - ch.tension * 0.4);
+      cap.pawlBounce = 1;
+      cap.pawlLifted = false;
       ch.currentLength = clamp(ch.currentLength + stepAngle * 26 * cap.power, ch.minLength, ch.maxLength);
       ch.ratchetOffset += stepAngle * 2.2;
-      SoundSystem.ratchetClick(1.15 + ch.tension * 0.4);
-      GameEngine.showFeedback(`⚙ RATCHET STEP • NODE ${cap.id}`);
+      SoundSystem.ratchetClick(1.15 + ch.tension * 0.45, ch.tension);
+      if (ch.tension > 0.5) this.spawnRatchetSparks(cap, 3);
+      GameEngine.showFeedback(`⚙ RATCHET TOOTH • NODE ${cap.id}`);
     },
 
     adjustChain(deltaPx) {
@@ -581,6 +633,15 @@
       for (let i = 0; i < nodes.length; i++) {
         const cap = nodes[i];
         const isSel = i === selectedIdx;
+        const toothAngle = (Math.PI * 2) / (cap.teethCount || 12);
+
+        if (cap.pawlBounce > 0) {
+          cap.pawlBounce = Math.max(0, cap.pawlBounce - dt * 7.5);
+        }
+
+        // Tension limit check (prevents unlimited over-winding past structural limit)
+        const atTensionLimit = chain.tension >= chain.tensionLimit;
+        cap.tensionLimitHit = isSel && atTensionLimit && inp.haul;
 
         // Direct circular drag on selected capstan wheel (when actively dragged)
         let handledByDrag = false;
@@ -592,32 +653,60 @@
           inp.prevPointerAngle = curAngle;
           if (Math.abs(dAngle) > 0.001) {
             handledByDrag = true;
-            cap.angle += dAngle;
+            // Resist winding in further at tension limit
+            const effectiveDAngle = (dAngle < 0 && atTensionLimit) ? dAngle * 0.1 : dAngle * (1 - chain.tension * 0.35);
+            cap.pawlLifted = effectiveDAngle > 0;
+            cap.angle += effectiveDAngle;
             chain.currentLength = clamp(
-              chain.currentLength + dAngle * 24 * cap.power,
+              chain.currentLength + effectiveDAngle * 24 * cap.power,
               chain.minLength,
               chain.maxLength
             );
-            cap.angularVelocity = dAngle / Math.max(0.008, dt);
+            cap.angularVelocity = effectiveDAngle / Math.max(0.008, dt);
           }
         }
         if (!handledByDrag) {
-          let driveTorque = 0;
-          if (isSel && !cap.brakeEngaged) {
-            if (inp.haul) driveTorque -= 11.8;
-            if (inp.slack) driveTorque += 10.5;
+          const prevLifted = cap.pawlLifted;
+          cap.pawlLifted = isSel && inp.slack && !cap.brakeEngaged;
+          if (cap.pawlLifted && !prevLifted) {
+            SoundSystem.pawlLift();
           }
 
-          // Unbraked nodes feel slight chain back-pull; selected node gets full load
-          const loadFactor = isSel ? 5.2 : 1.4;
-          const resistance = chain.tension * loadFactor;
+          let driveTorque = 0;
+          if (isSel && !cap.brakeEngaged) {
+            if (inp.haul) {
+              if (atTensionLimit) {
+                driveTorque = 0;
+              } else {
+                // Mechanical torque scales against tension
+                driveTorque -= 12.2 * (1 - chain.tension * 0.38);
+              }
+            }
+            if (inp.slack) driveTorque += 10.8;
+          }
+
+          // Mechanical resistance from taut anchor chain & barge mass
+          const baseFriction = 1.1;
+          const chainResistance = chain.tension * (isSel ? 5.6 : 1.8);
+          const maxHaulSpeed = lerp(5.4, 1.85, chain.tension);
 
           if (cap.brakeEngaged) {
-            cap.angularVelocity *= Math.pow(0.002, dt);
+            cap.angularVelocity *= Math.pow(0.0015, dt);
+            cap.ratchetLocked = true;
           } else {
-            cap.angularVelocity += (driveTorque + resistance) * dt;
+            cap.angularVelocity += (driveTorque + chainResistance) * dt;
             cap.angularVelocity *= Math.pow(0.04, dt);
-            cap.angularVelocity = clamp(cap.angularVelocity, -5.5, 5.5);
+
+            // One-way ratchet pawl lock: blocks backward unspooling unless Slack is held
+            // or extreme surge tension (> 0.86) forces a pawl tooth slip!
+            if (!cap.pawlLifted && cap.angularVelocity > 0 && chain.tension <= 0.86) {
+              cap.angularVelocity = 0;
+              cap.ratchetLocked = true;
+            } else {
+              cap.ratchetLocked = false;
+            }
+
+            cap.angularVelocity = clamp(cap.angularVelocity, -maxHaulSpeed, 5.5);
           }
 
           const deltaAngle = cap.angularVelocity * dt;
@@ -629,18 +718,40 @@
           );
         }
 
-        // Ratchet audio click every ~28 degrees of rotation
+        // Incremental toothed ratchet click & pawl bounce on each gear tooth boundary
         cap.ratchetAccumulator += Math.abs(cap.angularVelocity * dt);
-        if (cap.ratchetAccumulator >= 0.48) {
-          cap.ratchetAccumulator = 0;
-          if (isSel || Math.abs(cap.angularVelocity) > 0.6) {
-            SoundSystem.ratchetClick(1 + chain.tension * 0.45);
+        if (cap.ratchetAccumulator >= toothAngle) {
+          cap.ratchetAccumulator %= toothAngle;
+          cap.pawlBounce = 1;
+          if (isSel || Math.abs(cap.angularVelocity) > 0.5) {
+            if (cap.tensionLimitHit) {
+              SoundSystem.ratchetClank();
+              this.spawnRatchetSparks(cap, 4);
+            } else {
+              SoundSystem.ratchetClick(1 + chain.tension * 0.45, chain.tension);
+              if (chain.tension > 0.52 && cap.angularVelocity < -0.5) {
+                this.spawnRatchetSparks(cap, 2);
+              }
+            }
           }
         }
 
         // Track per-node wrapped drum coils & ratchet link animation offset
         const wrapContrib = clamp((chain.maxLength - chain.currentLength) / 140, 0, 4.5);
         cap.wrappedCoils = 1.2 + wrapContrib * 0.55 + Math.abs(cap.angle) * 0.08;
+      }
+
+      // Update ratchet friction sparks
+      for (let i = GameState.ratchetSparks.length - 1; i >= 0; i--) {
+        const sp = GameState.ratchetSparks[i];
+        sp.life += dt;
+        if (sp.life >= sp.maxLife) {
+          GameState.ratchetSparks.splice(i, 1);
+          continue;
+        }
+        sp.x += sp.vx * dt;
+        sp.y += sp.vy * dt;
+        sp.vy += 240 * dt;
       }
 
       // Advance animated link travel offset from total active rotation
@@ -2497,7 +2608,7 @@
         ctx.restore();
       }
 
-      // Outer Drum Rim
+      // Outer Drum Rim & 12-Tooth Ratchet Gear Ring
       const rimColor = isOverload
         ? '#fb7185'
         : isSelected
@@ -2505,6 +2616,23 @@
           : isSpinning
             ? '#34d399'
             : '#64748b';
+
+      // Ratchet Gear Teeth
+      const teeth = cap.teethCount || 12;
+      ctx.fillStyle = isOverload ? '#fda4af' : '#94a3b8';
+      for (let i = 0; i < teeth; i++) {
+        const a = (Math.PI * 2 * i) / teeth;
+        ctx.save();
+        ctx.rotate(a);
+        ctx.beginPath();
+        ctx.moveTo(r - 2, -2.5);
+        ctx.lineTo(r + 4.5, -1.2);
+        ctx.lineTo(r + 3.2, 2.8);
+        ctx.lineTo(r - 2, 2.5);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
 
       ctx.fillStyle = vState === 'inactive' ? '#1e293b' : '#2c3d52';
       ctx.beginPath();
@@ -2569,11 +2697,40 @@
         ctx.stroke();
       }
 
-      // Brake pawl indicator dot
-      ctx.fillStyle = cap.brakeEngaged ? '#fb7185' : '#475569';
+      // Spring-Loaded Mechanical Ratchet Pawl Arm & Lock Pin
+      ctx.save();
+      ctx.translate(r * 0.86, -r * 0.84);
+      const pawlTilt = cap.pawlLifted
+        ? -0.58
+        : cap.brakeEngaged
+          ? 0.08
+          : -(cap.pawlBounce || 0) * 0.34;
+      ctx.rotate(pawlTilt);
+
+      // Pawl lever arm engaging gear tooth
+      ctx.fillStyle = cap.brakeEngaged ? '#fb7185' : cap.pawlLifted ? '#94a3b8' : '#e0a94f';
       ctx.beginPath();
-      ctx.arc(r * 0.72, -r * 0.72, 4.5, 0, Math.PI * 2);
+      ctx.moveTo(0, -3);
+      ctx.lineTo(-15, 4);
+      ctx.lineTo(-12, 8);
+      ctx.lineTo(2, 3);
+      ctx.closePath();
       ctx.fill();
+
+      // Pawl pivot pin
+      ctx.fillStyle = '#e2e8f0';
+      ctx.beginPath();
+      ctx.arc(0, 0, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      // Tension-limit indicator near node when hit
+      if (cap.tensionLimitHit) {
+        ctx.fillStyle = '#fb7185';
+        ctx.font = '800 9px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('MAX TENSION', 0, r + 37);
+      }
 
       // Clear state label above node
       const badgeText = isOverload
@@ -2620,6 +2777,18 @@
         ctx.fillStyle = '#e2e8f0';
         ctx.beginPath();
         ctx.arc(st.x, st.y, st.r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // Ratchet friction sparks
+      for (const sp of GameState.ratchetSparks) {
+        const a = 1 - sp.life / sp.maxLife;
+        ctx.save();
+        ctx.globalAlpha = a;
+        ctx.fillStyle = sp.color;
+        ctx.beginPath();
+        ctx.arc(sp.x, sp.y, 2.2 * a + 0.6, 0, Math.PI * 2);
         ctx.fill();
         ctx.restore();
       }
