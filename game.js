@@ -53,8 +53,20 @@
       currentVector: { x: 14, y: 0, magnitude: 14, dir: 1 },
       flowParticles: [],
       eddies: [],
+      eddiesActive: false,
       ripples: [],
       splashes: [],
+    },
+
+    tutorial: {
+      enabled: true,
+      stepIndex: 0,
+      completedSteps: [false, false, false, false, false],
+      switchedNode: false,
+      wrapStartCoils: 1,
+      ratchetCount: 0,
+      tensionHoldTime: 0,
+      bannerPulse: 0,
     },
 
     collisions: {
@@ -250,8 +262,8 @@
     levels: [
       {
         id: 1,
-        name: 'Calm Harbor Basin',
-        subtitle: 'Haul the barge into the glowing Berth Zone while keeping pressure below 100%.',
+        name: 'Sheltered Cove Tidepool',
+        subtitle: 'Introductory Shift: master node selection, chain wrapping, ratcheting & tension against shifting currents. Moon-tide eddies remain inactive.',
         startX: 700,
         berthMinX: 205,
         berthMaxX: 365,
@@ -259,6 +271,7 @@
         surgeAmp: 5,
         waveAmp: 7,
         pressureBuildRate: 18,
+        eddiesActive: false,
         capstanNodes: [
           { id: 'A', name: 'Pier Winch', x: 144, y: 318, radius: 27, power: 1.0, linkedTo: null },
           { id: 'B', name: 'Terrace Winch', x: 64, y: 290, radius: 25, power: 0.95, linkedTo: 0 },
@@ -276,6 +289,7 @@
         surgeAmp: 8,
         waveAmp: 10,
         pressureBuildRate: 23,
+        eddiesActive: true,
         capstanNodes: [
           { id: 'A', name: 'Pier Winch', x: 144, y: 318, radius: 27, power: 1.0, linkedTo: null },
           { id: 'B', name: 'Terrace Winch', x: 64, y: 290, radius: 25, power: 0.95, linkedTo: 0 },
@@ -296,6 +310,7 @@
         surgeAmp: 10,
         waveAmp: 13,
         pressureBuildRate: 26,
+        eddiesActive: true,
         capstanNodes: [
           { id: 'A', name: 'Pier Winch', x: 144, y: 318, radius: 27, power: 1.0, linkedTo: null },
           { id: 'B', name: 'Terrace Winch', x: 64, y: 290, radius: 25, power: 0.95, linkedTo: 0 },
@@ -317,6 +332,7 @@
         surgeAmp: 12,
         waveAmp: 14,
         pressureBuildRate: 29,
+        eddiesActive: true,
         capstanNodes: [
           { id: 'A', name: 'Pier Winch', x: 144, y: 318, radius: 27, power: 1.0, linkedTo: null },
           { id: 'B', name: 'Terrace Winch', x: 64, y: 290, radius: 25, power: 0.95, linkedTo: 0 },
@@ -339,6 +355,7 @@
         surgeAmp: 14,
         waveAmp: 17,
         pressureBuildRate: 33,
+        eddiesActive: true,
         capstanNodes: [
           { id: 'A', name: 'Pier Winch', x: 144, y: 318, radius: 27, power: 1.0, linkedTo: null },
           { id: 'B', name: 'Terrace Winch', x: 64, y: 290, radius: 25, power: 0.95, linkedTo: 0 },
@@ -371,7 +388,7 @@
       GameState.water.shiftAmp = Math.max(8, lvl.surgeAmp * 1.15);
       GameState.water.ripples = [];
       GameState.water.splashes = [];
-      WaterSystem.init();
+      WaterSystem.init(lvl.eddiesActive !== false);
 
       // Reset Capstan Nodes
       GameState.capstans = lvl.capstanNodes.map((n, idx) => ({
@@ -415,6 +432,11 @@
         (GameState.barge.y - 6) - (primaryCap.y + 6)
       );
       GameState.chain.currentLength = clamp(initialDist + 16, GameState.chain.minLength, GameState.chain.maxLength);
+      GameState.chain.wrappedCoils = clamp(
+        1.2 + (GameState.chain.maxLength - GameState.chain.currentLength) / 115,
+        1,
+        6
+      );
       GameState.chain.tension = 0;
       GameState.chain.snapped = false;
       GameState.chain.ratchetOffset = 0;
@@ -436,6 +458,128 @@
         hitCooldown: 0,
         gateLift: 0,
       }));
+
+      TutorialSystem.init(index === 0);
+    },
+  };
+
+  // =========================================================================
+  // 3b. Introductory Stage Step-by-Step Tutorial System
+  // =========================================================================
+  const TutorialSystem = {
+    steps: [
+      {
+        id: 'select',
+        title: '1. SELECT CAPSTAN NODE',
+        instruction: 'Click Node B (Terrace Winch) or press Tab / NODE to switch capstans.',
+        targetLabel: 'Target: Node B',
+      },
+      {
+        id: 'wrap',
+        title: '2. WRAP ANCHOR CHAIN',
+        instruction: 'Hold Haul (D / →) or drag the drum wheel to wrap coils onto the capstan.',
+        targetLabel: 'Wind Drum Coils',
+      },
+      {
+        id: 'ratchet',
+        title: '3. RATCHET MACHINERY',
+        instruction: 'Press Space (or hold Haul) so the toothed ratchet pawl clicks & winds.',
+        targetLabel: 'Ratchet 2 Teeth',
+      },
+      {
+        id: 'tension',
+        title: '4. MAINTAIN CHAIN TENSION',
+        instruction: 'Keep tension in the safe band (22%–80%). Use Slack (A) or Vent (V) if hot.',
+        targetLabel: 'Hold Sweet Band',
+      },
+      {
+        id: 'haul',
+        title: '5. HAUL BARGE TO BERTH',
+        instruction: 'Pull the heavy barge against shifting currents into the green Docking Berth.',
+        targetLabel: 'Moor in Berth',
+      },
+    ],
+
+    init(isIntroStage) {
+      const tut = GameState.tutorial;
+      tut.enabled = Boolean(isIntroStage);
+      tut.stepIndex = 0;
+      tut.completedSteps = [false, false, false, false, false];
+      tut.switchedNode = false;
+      tut.wrapStartCoils = GameState.chain.wrappedCoils || 1.2;
+      tut.ratchetCount = 0;
+      tut.tensionHoldTime = 0;
+      tut.bannerPulse = 0;
+    },
+
+    getCurrentStep() {
+      return this.steps[GameState.tutorial.stepIndex] || this.steps[this.steps.length - 1];
+    },
+
+    recordNodeSwitch(idx) {
+      const tut = GameState.tutorial;
+      if (!tut.enabled) return;
+      if (idx !== 0 || tut.stepIndex === 0) {
+        tut.switchedNode = true;
+      }
+    },
+
+    recordRatchet() {
+      const tut = GameState.tutorial;
+      if (!tut.enabled) return;
+      tut.ratchetCount += 1;
+    },
+
+    advanceStep(idx) {
+      const tut = GameState.tutorial;
+      if (tut.completedSteps[idx]) return;
+      tut.completedSteps[idx] = true;
+      if (tut.stepIndex === idx && idx < this.steps.length - 1) {
+        tut.stepIndex = idx + 1;
+        tut.bannerPulse = 1;
+        SoundSystem.pawlLift();
+      }
+    },
+
+    update(dt) {
+      const tut = GameState.tutorial;
+      if (!tut.enabled || GameState.levelIndex !== 0) return;
+
+      if (tut.bannerPulse > 0) {
+        tut.bannerPulse = Math.max(0, tut.bannerPulse - dt * 1.8);
+      }
+
+      // Step 0: Select a node
+      if (tut.switchedNode) {
+        this.advanceStep(0);
+      }
+
+      // Step 1: Wrap anchor chains onto the capstan drum
+      if (tut.completedSteps[0] && GameState.chain.wrappedCoils >= tut.wrapStartCoils + 0.12) {
+        this.advanceStep(1);
+      }
+
+      // Step 2: Ratchet machinery
+      if (tut.completedSteps[1] && tut.ratchetCount >= 2) {
+        this.advanceStep(2);
+      }
+
+      // Step 3: Maintain chain tension inside target hauling band (22%..80%)
+      if (tut.completedSteps[2]) {
+        const tens = GameState.chain.tension;
+        if (tens >= 0.22 && tens <= 0.80) {
+          tut.tensionHoldTime += dt;
+          if (tut.tensionHoldTime >= 0.35) {
+            this.advanceStep(3);
+          }
+        }
+      }
+
+      // Step 4: Simple completion objective - moor barge in docking berth
+      if (GameState.collisions.inDockingZone && GameState.barge.dockedTime >= GameState.barge.requiredDockTime) {
+        tut.completedSteps[4] = true;
+        tut.stepIndex = 4;
+      }
     },
   };
 
@@ -443,7 +587,7 @@
   // 4. Water Simulation System (Dynamic Currents, Wave Momentum & Ripples)
   // =========================================================================
   const WaterSystem = {
-    init() {
+    init(eddiesActive = true) {
       const w = GameState.water;
       const count = w.nodeCount;
       w.nodes = [];
@@ -466,9 +610,10 @@
         });
       }
       w.ripples = [];
+      w.eddiesActive = Boolean(eddiesActive);
       w.eddies = [
-        { x: 286, y: w.baseY + 14, radius: 42, strength: 16, dir: 1 },
-        { x: 548, y: w.baseY + 16, radius: 46, strength: 20, dir: -1 },
+        { x: 286, y: w.baseY + 14, radius: 42, strength: 16, dir: 1, active: w.eddiesActive },
+        { x: 548, y: w.baseY + 16, radius: 46, strength: 20, dir: -1, active: w.eddiesActive },
       ];
       w.currentVector = { x: w.currentSpeed, y: 0, magnitude: Math.abs(w.currentSpeed), dir: w.currentSpeed >= 0 ? 1 : -1 };
     },
@@ -649,6 +794,7 @@
       GameState.capstan = GameState.capstans[idx];
       GameState.input.pointerOnCapstan = false;
       SoundSystem.ratchetClick(1.25);
+      TutorialSystem.recordNodeSwitch(idx);
       this.refreshVisualStates();
     },
 
@@ -698,6 +844,7 @@
       ch.currentLength = clamp(ch.currentLength + stepAngle * 26 * cap.power, ch.minLength, ch.maxLength);
       ch.ratchetOffset += stepAngle * 2.2;
       SoundSystem.ratchetClick(1.15 + ch.tension * 0.45, ch.tension);
+      TutorialSystem.recordRatchet();
       if (ch.tension > 0.5) this.spawnRatchetSparks(cap, 3);
       GameEngine.showFeedback(`⚙ RATCHET TOOTH • NODE ${cap.id}`);
     },
@@ -780,6 +927,7 @@
               chain.maxLength
             );
             cap.angularVelocity = effectiveDAngle / Math.max(0.008, dt);
+            if (effectiveDAngle < -0.025) TutorialSystem.recordRatchet();
           }
         }
         if (!handledByDrag) {
@@ -846,6 +994,7 @@
               this.spawnRatchetSparks(cap, 4);
             } else {
               SoundSystem.ratchetClick(1 + chain.tension * 0.45, chain.tension);
+              if (cap.angularVelocity < -0.3) TutorialSystem.recordRatchet();
               if (chain.tension > 0.52 && cap.angularVelocity < -0.5) {
                 this.spawnRatchetSparks(cap, 2);
               }
@@ -1743,6 +1892,7 @@
       // 3. Barge vs. Tidepool Eddies (Circular vs. Rectangular interaction)
       const updatedRect = this.getBargeRect(b);
       for (const eddy of GameState.water.eddies) {
+        if (!eddy.active) continue;
         const eddyHit = this.circleVsRect({ x: eddy.x, y: eddy.y, r: eddy.radius }, updatedRect);
         if (eddyHit.hit) {
           cols.inEddy = true;
@@ -2120,6 +2270,7 @@
 
       // Layer 7: Foreground rock silhouettes, atmospheric lighting & canvas HUD
       this.drawAtmosphericOverlay(ctx, t);
+      this.drawTutorialWorldIndicators(ctx, t);
       this.drawCanvasHUD(ctx);
 
       ctx.restore();
@@ -3051,10 +3202,11 @@
         ctx.restore();
       }
 
-      // Tidepool Eddies (rotating seafoam swirl rings)
-      if (w.eddies && w.eddies.length) {
+      // Tidepool Eddies (rotating seafoam swirl rings - active on Shifts 2-5 only)
+      if (w.eddies && w.eddies.length && w.eddiesActive) {
         const eddyHit = GameState.collisions && GameState.collisions.inEddy;
         for (const ed of w.eddies) {
+          if (!ed.active) continue;
           ctx.save();
           ctx.translate(ed.x, ed.y);
           ctx.scale(1, 0.42);
@@ -3498,6 +3650,12 @@
       ctx.fillStyle = cVec.x > 26 ? '#fbbf24' : cVec.x < -5 ? '#34d399' : '#38bdf8';
       ctx.fillRect(28, 56, 140 * barPct, 4);
 
+      if (!GameState.water.eddiesActive) {
+        ctx.fillStyle = '#6ee7b7';
+        ctx.font = '800 9px system-ui, sans-serif';
+        ctx.fillText('MOON-TIDE EDDIES: INACTIVE', 182, 60);
+      }
+
       // Prominent Central Mechanical Pressure Gauge
       this.drawCentralPressureGauge(ctx, LOGICAL_WIDTH * 0.5, 68, 52);
 
@@ -3519,9 +3677,160 @@
       ctx.fillText(`TENSION ${Math.round(ch.tension * 100)}%`, gx + 12, 53);
       ctx.fillStyle = '#0f172a';
       ctx.fillRect(gx + 106, 45, 112, 9);
+      // Sweet tension zone markers (22%..80%) during Stage 1 tutorial
+      if (GameState.tutorial.enabled) {
+        ctx.fillStyle = 'rgba(52, 211, 153, 0.22)';
+        ctx.fillRect(gx + 106 + 112 * 0.22, 44, 112 * 0.58, 11);
+      }
       ctx.fillStyle = ch.tension > 0.78 ? '#fb7185' : '#34d399';
       ctx.fillRect(gx + 106, 45, 112 * ch.tension, 9);
 
+      // Introductory Step-by-Step Tutorial Panel (Shift 1 only)
+      this.drawTutorialCard(ctx, GameState.elapsedTime);
+
+      ctx.restore();
+    },
+
+    drawTutorialCard(ctx, t) {
+      const tut = GameState.tutorial;
+      if (!tut.enabled || GameState.levelIndex !== 0) return;
+
+      const step = TutorialSystem.getCurrentStep();
+      const pulse = 0.5 + 0.5 * Math.sin(t * 4.5);
+      const x = 16;
+      const y = 74;
+      const w = 368;
+      const h = 68;
+
+      ctx.save();
+      ctx.fillStyle = 'rgba(7, 16, 27, 0.84)';
+      ctx.fillRect(x, y, w, h);
+      ctx.strokeStyle = `rgba(224, 169, 79, ${0.42 + 0.35 * pulse})`;
+      ctx.lineWidth = 1.6;
+      ctx.strokeRect(x, y, w, h);
+
+      // Step pills 1..5
+      let px = x + 12;
+      for (let i = 0; i < TutorialSystem.steps.length; i++) {
+        const done = tut.completedSteps[i];
+        const curr = i === tut.stepIndex;
+        ctx.fillStyle = done ? '#34d399' : curr ? '#e0a94f' : '#1e293b';
+        ctx.fillRect(px, y + 8, 22, 13);
+        ctx.fillStyle = done || curr ? '#07101b' : '#94adc8';
+        ctx.font = '800 9px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(done ? `${i + 1}✓` : String(i + 1), px + 11, y + 18);
+        px += 26;
+      }
+
+      // Simple completion objective tag on right side of tutorial header
+      const distMeters = Math.max(0, Math.round((GameState.barge.x - GameState.barge.berthMaxX) * 0.25));
+      const objText = GameState.collisions.inDockingZone
+        ? 'HOLD IN BERTH TO MOOR!'
+        : `OBJECTIVE: MOOR (${distMeters}m)`;
+      ctx.textAlign = 'right';
+      ctx.fillStyle = GameState.collisions.inDockingZone ? '#6ee7b7' : '#7dd3fc';
+      ctx.font = '800 9px system-ui, sans-serif';
+      ctx.fillText(objText, x + w - 10, y + 18);
+
+      // Current tutorial step title & guidance
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#fde68a';
+      ctx.font = '800 11px system-ui, sans-serif';
+      ctx.fillText(step.title, x + 12, y + 36);
+
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = '600 10px system-ui, sans-serif';
+      ctx.fillText(step.instruction, x + 12, y + 53);
+      ctx.restore();
+    },
+
+    drawTutorialWorldIndicators(ctx, t) {
+      const tut = GameState.tutorial;
+      if (!tut.enabled || GameState.levelIndex !== 0) return;
+
+      const step = TutorialSystem.getCurrentStep();
+      const bob = Math.sin(t * 5) * 5;
+      const selCap = CapstanSystem.getSelected();
+      const nodeB = GameState.capstans[1] || selCap;
+      const b = GameState.barge;
+
+      ctx.save();
+      if (step.id === 'select') {
+        // Point to Node B (Terrace Winch)
+        ctx.strokeStyle = '#fde047';
+        ctx.lineWidth = 2.4;
+        ctx.setLineDash([6, 4]);
+        ctx.beginPath();
+        ctx.arc(nodeB.x, nodeB.y, nodeB.radius + 17 + bob * 0.35, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        this.drawPointerCallout(ctx, nodeB.x + 12, nodeB.y - nodeB.radius - 34 + bob, 'CLICK NODE B / [TAB]');
+      } else if (step.id === 'wrap') {
+        // Highlight drum coils around selected capstan
+        ctx.strokeStyle = '#fbbf24';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(selCap.x, selCap.y, selCap.radius + 16 + bob * 0.3, 0, Math.PI * 2);
+        ctx.stroke();
+
+        this.drawPointerCallout(ctx, selCap.x + 32, selCap.y - selCap.radius - 32 + bob, 'WRAP COILS: HOLD [D] / HAUL');
+      } else if (step.id === 'ratchet') {
+        // Curved arrow cue around selected capstan handle
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        ctx.arc(selCap.x, selCap.y, selCap.radius + 20, -Math.PI * 0.85, -Math.PI * 0.15);
+        ctx.stroke();
+
+        this.drawPointerCallout(ctx, selCap.x + 36, selCap.y - selCap.radius - 34 + bob, 'RATCHET: [SPACE] / HAUL');
+      } else if (step.id === 'tension') {
+        // Callout under the top-right chain tension gauge
+        const gx = LOGICAL_WIDTH - 135;
+        ctx.strokeStyle = '#34d399';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(gx, 96 + bob * 0.5);
+        ctx.lineTo(gx, 72);
+        ctx.stroke();
+        this.drawPointerCallout(ctx, gx - 20, 108 + bob * 0.5, 'KEEP TENSION 22%–80%');
+      } else if (step.id === 'haul') {
+        // Animated shoreward tow chevrons from barge toward berth
+        const berthMid = (b.berthMinX + b.berthMaxX) * 0.5;
+        if (!GameState.collisions.inDockingZone) {
+          for (let i = 0; i < 3; i++) {
+            const ax = lerp(b.x - b.width * 0.55, berthMid + 30, ((t * 0.65 + i * 0.33) % 1));
+            const ay = 342;
+            ctx.strokeStyle = 'rgba(110, 231, 183, 0.85)';
+            ctx.lineWidth = 2.4;
+            ctx.beginPath();
+            ctx.moveTo(ax + 7, ay - 6);
+            ctx.lineTo(ax, ay);
+            ctx.lineTo(ax + 7, ay + 6);
+            ctx.stroke();
+          }
+          this.drawPointerCallout(ctx, berthMid, 256 + bob * 0.5, 'HAUL BARGE HERE TO MOOR');
+        }
+      }
+      ctx.restore();
+    },
+
+    drawPointerCallout(ctx, cx, cy, label) {
+      ctx.save();
+      ctx.font = '800 10px system-ui, sans-serif';
+      const padX = 8;
+      const w = ctx.measureText(label).width + padX * 2;
+      const x = clamp(cx - w * 0.5, 12, LOGICAL_WIDTH - w - 12);
+      const y = clamp(cy - 11, 76, 560);
+      ctx.fillStyle = 'rgba(7, 16, 27, 0.9)';
+      ctx.fillRect(x, y, w, 20);
+      ctx.strokeStyle = '#fde047';
+      ctx.lineWidth = 1.4;
+      ctx.strokeRect(x, y, w, 20);
+      ctx.fillStyle = '#fef08a';
+      ctx.textAlign = 'center';
+      ctx.fillText(label, x + w * 0.5, y + 13.5);
       ctx.restore();
     },
 
@@ -4215,6 +4524,7 @@
         BargeSystem.update(dt, GameState.elapsedTime);
         PressureSystem.update(dt);
         PhysicsSystem.update(dt, GameState.elapsedTime);
+        TutorialSystem.update(dt);
 
         if (GameState.barge.dockedTime >= GameState.barge.requiredDockTime) {
           this.triggerLevelClear();
@@ -4237,6 +4547,7 @@
     GameState,
     SoundSystem,
     LevelSystem,
+    TutorialSystem,
     WaterSystem,
     CapstanSystem,
     ChainSystem,
