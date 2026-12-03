@@ -699,7 +699,7 @@
 
             // One-way ratchet pawl lock: blocks backward unspooling unless Slack is held
             // or extreme surge tension (> 0.86) forces a pawl tooth slip!
-            if (!cap.pawlLifted && cap.angularVelocity > 0 && chain.tension <= 0.86) {
+            if (!cap.pawlLifted && cap.angularVelocity >= 0 && chain.tension <= 0.86) {
               cap.angularVelocity = 0;
               cap.ratchetLocked = true;
             } else {
