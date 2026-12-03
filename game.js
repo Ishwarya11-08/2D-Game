@@ -100,7 +100,15 @@
       vy: 0,
       angle: 0,
       angularVel: 0,
-      mass: 2.2,
+      mass: 2.4,
+      inertia: 1.9,
+      linearDrag: 2.1,
+      quadraticDrag: 0.02,
+      momentumX: 0,
+      momentumY: 0,
+      maxSpeedX: 145,
+      maxSpeedY: 130,
+      maxPitch: 0.34,
       hullIntegrity: 100,
       dockedTime: 0,
       requiredDockTime: 1.6,
@@ -226,8 +234,8 @@
         startX: 700,
         berthMinX: 205,
         berthMaxX: 365,
-        currentSpeed: -22,
-        surgeAmp: 6,
+        currentSpeed: 14,
+        surgeAmp: 5,
         waveAmp: 7,
         pressureBuildRate: 18,
         capstanNodes: [
@@ -243,8 +251,8 @@
         startX: 730,
         berthMinX: 200,
         berthMaxX: 350,
-        currentSpeed: -36,
-        surgeAmp: 12,
+        currentSpeed: 22,
+        surgeAmp: 8,
         waveAmp: 10,
         pressureBuildRate: 23,
         capstanNodes: [
@@ -263,8 +271,8 @@
         startX: 745,
         berthMinX: 200,
         berthMaxX: 345,
-        currentSpeed: -42,
-        surgeAmp: 16,
+        currentSpeed: 26,
+        surgeAmp: 10,
         waveAmp: 13,
         pressureBuildRate: 26,
         capstanNodes: [
@@ -284,8 +292,8 @@
         startX: 755,
         berthMinX: 195,
         berthMaxX: 340,
-        currentSpeed: -48,
-        surgeAmp: 20,
+        currentSpeed: 30,
+        surgeAmp: 12,
         waveAmp: 14,
         pressureBuildRate: 29,
         capstanNodes: [
@@ -306,8 +314,8 @@
         startX: 770,
         berthMinX: 195,
         berthMaxX: 335,
-        currentSpeed: -56,
-        surgeAmp: 24,
+        currentSpeed: 34,
+        surgeAmp: 14,
         waveAmp: 17,
         pressureBuildRate: 33,
         capstanNodes: [
@@ -369,6 +377,9 @@
       GameState.barge.vy = 0;
       GameState.barge.angle = 0;
       GameState.barge.angularVel = 0;
+      GameState.barge.mass = 2.2 + GameState.levelIndex * 0.14;
+      GameState.barge.momentumX = 0;
+      GameState.barge.momentumY = 0;
       GameState.barge.hullIntegrity = 100;
       GameState.barge.dockedTime = 0;
       GameState.barge.berthMinX = lvl.berthMinX;
@@ -1067,33 +1078,40 @@
       const b = GameState.barge;
       const ch = GameState.chain;
       const inp = GameState.input;
+      const selCap = CapstanSystem.getSelected();
 
-      // Sample water surface at bow & stern for realistic buoyancy & pitch
-      const bowX = b.x - b.width * 0.36;
-      const sternX = b.x + b.width * 0.36;
+      // 1. Multi-station buoyancy approximation (bow, midship, stern)
+      const bowX = b.x - b.width * 0.38;
+      const midX = b.x;
+      const sternX = b.x + b.width * 0.38;
       const bowWaterY = WaterSystem.getSurfaceY(bowX);
+      const midWaterY = WaterSystem.getSurfaceY(midX);
       const sternWaterY = WaterSystem.getSurfaceY(sternX);
-      const avgWaterY = (bowWaterY + sternWaterY) * 0.5;
+      const avgWaterY = (bowWaterY + midWaterY + sternWaterY) / 3;
+
       const trimLift = inp.trimUp ? -16 : inp.trimDown ? 12 : 0;
       const trimPitch = inp.trimUp ? -0.09 : inp.trimDown ? 0.08 : 0;
       const targetPitch = Math.atan2(sternWaterY - bowWaterY, sternX - bowX) + trimPitch;
 
-      // Vertical spring buoyancy + trim repositioning
+      // Archimedes displaced draft + vertical water resistance damping
       const submergedDepth = b.y + 8 - (avgWaterY + trimLift);
-      const buoyancyForce = -submergedDepth * 28 - b.vy * 4.2;
-      b.vy += buoyancyForce * dt;
-      b.y += b.vy * dt;
+      const archimedesLift = -submergedDepth * 30;
+      const verticalWaterDrag = -b.vy * 4.8;
+      const buoyancyForce = archimedesLift + verticalWaterDrag;
 
-      // Pitch stabilization
-      const angleDiff = targetPitch - b.angle;
-      b.angularVel += (angleDiff * 18 - b.angularVel * 4.5) * dt;
-      b.angle += b.angularVel * dt;
+      // 2. Rotational inertia & hydrodynamic pitch damping
+      const pitchTorque = (targetPitch - b.angle) * 20 - b.angularVel * 5.2;
+      b.angularVel += (pitchTorque / b.inertia) * dt;
+      b.angle = clamp(b.angle + b.angularVel * dt, -b.maxPitch, b.maxPitch);
 
-      // Water current drag
+      // 3. Environmental water current, skin friction & quadratic water resistance
       const current = WaterSystem.getEffectiveCurrent(time);
-      const dragForce = (current - b.vx) * 2.1;
+      const relVx = current - b.vx;
+      const skinFriction = relVx * b.linearDrag;
+      const formDrag = relVx * Math.abs(relVx) * b.quadraticDrag;
+      const hydrodynamicForceX = skinFriction + formDrag;
 
-      // Chain pulling force & bow pitch torque from Verlet chain when taut
+      // 4. Chain tension + capstan hauling force transfer
       let chainForceX = 0;
       let chainForceY = 0;
       if (!ch.snapped && ch.links.length >= 2) {
@@ -1110,22 +1128,30 @@
         const stretch = directDist - ch.currentLength;
 
         if (stretch > 0 || ch.tension > 0.05) {
-          const pull = Math.max(0, stretch) * 11.5 + ch.tension * 18;
+          const capstanBoost =
+            selCap && selCap.angularVelocity < -0.2
+              ? Math.abs(selCap.angularVelocity) * 2.2 * selCap.power
+              : 0;
+          const pull = Math.max(0, stretch) * 11.5 + ch.tension * 18 + capstanBoost;
           chainForceX = -(segDx / segDist) * pull;
-          chainForceY = -(segDy / segDist) * pull * 0.25;
-          // Bow dips slightly toward chain pull direction under high tension
-          b.angularVel += (chainForceY * 0.0025 - ch.tension * 0.14) * dt;
+          chainForceY = -(segDy / segDist) * pull * 0.22;
+          b.angularVel += ((chainForceY * 0.0025 - ch.tension * 0.14) / b.inertia) * dt;
         }
       }
 
-      // Horizontal & subtle vertical chain response
-      const ax = (dragForce + chainForceX) / b.mass;
-      b.vx += ax * dt;
-      b.vy += (chainForceY / b.mass) * dt;
+      // 5. Momentum integration (F = dp/dt) & realistic velocity clamping
+      const netFx = hydrodynamicForceX + chainForceX;
+      const netFy = buoyancyForce + chainForceY;
+      b.vx = clamp(b.vx + (netFx / b.mass) * dt, -b.maxSpeedX, b.maxSpeedX);
+      b.vy = clamp(b.vy + (netFy / b.mass) * dt, -b.maxSpeedY, b.maxSpeedY);
+      b.momentumX = b.mass * b.vx;
+      b.momentumY = b.mass * b.vy;
+
       b.x += b.vx * dt;
+      b.y = clamp(b.y + b.vy * dt, 260, 485);
 
       // Wake disturbance when moving briskly
-      if (Math.abs(b.vx) > 28) {
+      if (Math.abs(b.vx) > 26) {
         WaterSystem.disturb(b.x - b.width * 0.42, b.vx * 0.18 * dt, 24);
       }
 
@@ -1277,11 +1303,16 @@
         b.vx = Math.abs(b.vx) * 0.35;
       }
 
-      // Out-of-channel right drift failure
-      if (b.x - b.width * 0.5 > LOGICAL_WIDTH + 30) {
-        GameState.failReason = 'The barge drifted out past the harbor channel!';
-        GameEngine.triggerGameOver();
-        return;
+      // Out-of-channel right boundary clamp (keeps barge inside playable cove environment)
+      const rightChannelBound = 880;
+      const sternX = b.x + b.width * 0.5;
+      if (sternX > rightChannelBound) {
+        b.x = rightChannelBound - b.width * 0.5;
+        if (b.vx > 24) {
+          SoundSystem.splash();
+          WaterSystem.disturb(rightChannelBound - 12, 65, 34);
+        }
+        b.vx = -Math.abs(b.vx) * 0.3;
       }
 
       // Update & test obstacles
@@ -2229,17 +2260,88 @@
       const hw = b.width * 0.5;
       const hh = b.height * 0.5;
 
-      // Cargo containers on deck
+      // 1. Deck Structures: Stern Pilothouse Cabin & Exhaust Stack
+      const cabX = hw * 0.34;
+      const cabW = 38;
+      const cabH = 30;
+      ctx.fillStyle = '#334155';
+      ctx.fillRect(cabX, -hh - cabH, cabW, cabH);
+      ctx.strokeStyle = '#64748b';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(cabX, -hh - cabH, cabW, cabH);
+
+      // Cabin roof & brass signal lantern
+      ctx.fillStyle = '#1e293b';
+      ctx.fillRect(cabX - 3, -hh - cabH - 4, cabW + 6, 5);
+      ctx.fillStyle = '#fef08a';
+      ctx.beginPath();
+      ctx.arc(cabX + cabW * 0.5, -hh - cabH - 9, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Warm illuminated cabin porthole windows
+      ctx.fillStyle = '#fde68a';
+      ctx.fillRect(cabX + 6, -hh - cabH + 7, 10, 9);
+      ctx.fillRect(cabX + 21, -hh - cabH + 7, 10, 9);
+      ctx.strokeStyle = '#e0a94f';
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(cabX + 6, -hh - cabH + 7, 10, 9);
+      ctx.strokeRect(cabX + 21, -hh - cabH + 7, 10, 9);
+
+      // Exhaust funnel stack
+      ctx.fillStyle = '#1e293b';
+      ctx.fillRect(cabX + cabW - 10, -hh - cabH - 12, 6, 12);
+      ctx.fillStyle = '#e0a94f';
+      ctx.fillRect(cabX + cabW - 11, -hh - cabH - 12, 8, 3);
+
+      // 2. Cargo on Deck: Banded Wooden Crates & Strapped Steel Drums
+      // Crate 1 (forward)
       ctx.fillStyle = '#8b5e3c';
-      ctx.fillRect(-hw * 0.55, -hh - 18, 48, 22);
-      ctx.fillStyle = '#a47148';
-      ctx.fillRect(-hw * 0.55 + 54, -hh - 24, 52, 28);
+      ctx.fillRect(-hw * 0.62, -hh - 20, 40, 20);
       ctx.strokeStyle = '#4a321f';
       ctx.lineWidth = 1.5;
-      ctx.strokeRect(-hw * 0.55, -hh - 18, 48, 22);
-      ctx.strokeRect(-hw * 0.55 + 54, -hh - 24, 52, 28);
+      ctx.strokeRect(-hw * 0.62, -hh - 20, 40, 20);
+      ctx.beginPath();
+      ctx.moveTo(-hw * 0.62, -hh - 20);
+      ctx.lineTo(-hw * 0.62 + 40, -hh);
+      ctx.stroke();
 
-      // Steel hull
+      // Crate 2 (midship heavy freight)
+      ctx.fillStyle = '#a47148';
+      ctx.fillRect(-hw * 0.62 + 44, -hh - 26, 44, 26);
+      ctx.strokeRect(-hw * 0.62 + 44, -hh - 26, 44, 26);
+      ctx.beginPath();
+      ctx.moveTo(-hw * 0.62 + 44, -hh);
+      ctx.lineTo(-hw * 0.62 + 88, -hh - 26);
+      ctx.stroke();
+
+      // Iron cargo strapping & lashing lines
+      ctx.strokeStyle = '#cbd5e1';
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.moveTo(-hw * 0.64, -hh);
+      ctx.lineTo(-hw * 0.62 + 20, -hh - 20);
+      ctx.lineTo(-hw * 0.62 + 42, -hh);
+      ctx.stroke();
+
+      // Small steel cargo barrel beside crates
+      ctx.fillStyle = '#475569';
+      ctx.fillRect(-hw * 0.62 + 92, -hh - 15, 11, 15);
+      ctx.strokeStyle = '#94a3b8';
+      ctx.strokeRect(-hw * 0.62 + 92, -hh - 15, 11, 15);
+
+      // 3. Deck Safety Railings & Wooden Deck Planking
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.55)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(-hw * 0.78, -hh - 7);
+      ctx.lineTo(cabX - 4, -hh - 7);
+      for (let rx = -hw * 0.78; rx <= cabX - 4; rx += 18) {
+        ctx.moveTo(rx, -hh);
+        ctx.lineTo(rx, -hh - 8);
+      }
+      ctx.stroke();
+
+      // 4. Heavy Steel Hull & Wooden Rub-Strake Deck Surface
       const hullGrad = ctx.createLinearGradient(0, -hh, 0, hh);
       hullGrad.addColorStop(0, '#475569');
       hullGrad.addColorStop(0.55, '#334155');
@@ -2256,15 +2358,36 @@
       ctx.lineWidth = 2;
       ctx.stroke();
 
-      // Brass waterline stripe
+      // Wooden timber deck cap & rub-strake
+      ctx.fillStyle = '#785032';
+      ctx.fillRect(-hw + 2, -hh, b.width - 4, 6);
+
+      // Brass/rust waterline trim stripe
       ctx.fillStyle = '#c97f22';
       ctx.fillRect(-hw + 12, 2, b.width - 24, 6);
 
-      // Bow mooring bollard
+      // Hull plate rivets along upper strake
+      ctx.fillStyle = '#cbd5e1';
+      for (let rvx = -hw + 18; rvx <= hw - 18; rvx += 22) {
+        ctx.beginPath();
+        ctx.arc(rvx, -hh + 11, 1.4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // 5. Attachment Points: Bow Mooring Bollard + Tow Shackle Ring & Stern Bitt
+      ctx.fillStyle = '#334155';
+      ctx.fillRect(-hw * 0.92 - 4, -hh - 6, 8, 6);
       ctx.fillStyle = '#e0a94f';
       ctx.beginPath();
       ctx.arc(-hw * 0.92, -10, 5.5, 0, Math.PI * 2);
       ctx.fill();
+      ctx.strokeStyle = '#fef08a';
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+
+      // Stern mooring bitt
+      ctx.fillStyle = '#e0a94f';
+      ctx.fillRect(hw * 0.84, -hh - 6, 6, 6);
 
       // Visual feedback for active bow trim repositioning
       if (GameState.input.trimUp || GameState.input.trimDown) {
@@ -2272,7 +2395,7 @@
         ctx.fillStyle = '#7dd3fc';
         ctx.font = '800 11px system-ui, sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText(up ? '▲ BOW LIFT' : '▼ BOW DIP', -hw * 0.55, -hh - 28);
+        ctx.fillText(up ? '▲ BOW LIFT' : '▼ BOW DIP', -hw * 0.55, -hh - 32);
       }
 
       ctx.restore();
