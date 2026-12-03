@@ -92,31 +92,43 @@ body {
 .hud-readouts {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 
 .readout-chip {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  background: var(--bg-card);
-  border: 1px solid var(--border-steel);
+  gap: 5px;
+  background: linear-gradient(180deg, rgba(19, 38, 62, 0.92), rgba(10, 21, 36, 0.94));
+  border: 1px solid rgba(224, 169, 79, 0.28);
   border-radius: 999px;
-  padding: 4px 11px;
+  padding: 3px 9px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+.chip-icon {
+  font-size: 0.72rem;
+  color: var(--brass);
+  line-height: 1;
 }
 
 .chip-label {
-  font-size: 0.66rem;
-  font-weight: 700;
+  font-size: 0.62rem;
+  font-weight: 800;
   letter-spacing: 0.08em;
   color: var(--text-dim);
 }
 
 .chip-value {
   font-family: var(--font-mono);
-  font-size: 0.85rem;
+  font-size: 0.8rem;
   font-weight: 700;
   color: var(--cyan);
+}
+
+.chip-value.ok {
+  color: var(--emerald);
 }
 
 .chip-value.warn {
@@ -125,6 +137,17 @@ body {
 
 .chip-value.danger {
   color: var(--crimson);
+}
+
+.tool-btn.is-active {
+  border-color: var(--brass);
+  background: rgba(224, 169, 79, 0.22);
+  color: #fef3c7;
+}
+
+.tool-btn.is-muted {
+  color: var(--text-dim);
+  border-color: rgba(148, 184, 218, 0.25);
 }
 
 .top-actions {
@@ -432,6 +455,16 @@ kbd {
 .deck-switch:hover {
   border-color: var(--brass);
   background: rgba(224, 169, 79, 0.18);
+}
+
+@media (max-width: 960px) {
+  .chip-secondary {
+    display: none;
+  }
+
+  .brand-title {
+    font-size: 0.86rem;
+  }
 }
 
 @media (max-width: 860px) {

@@ -545,6 +545,18 @@
 
       GameState.levelTime = 0;
       GameState.failReason = '';
+      GameState.collisions = {
+        inDockingZone: false,
+        inEddy: false,
+        chainInEddy: false,
+        eddyWarningActive: false,
+        eddyStrength: 0,
+        eddyIntensity: 0,
+        rockContact: false,
+        capstanContacts: 0,
+        chainSnags: 0,
+        lastContactType: '',
+      };
 
       // Reset Water from per-level currentStrength & eddyActivity specs
       const cs = lvl.currentStrength || {};
@@ -4167,34 +4179,35 @@
 
       // Top-left level banner with dynamic shifting current vector indicator
       ctx.save();
-      ctx.fillStyle = 'rgba(7, 16, 27, 0.72)';
+      ctx.fillStyle = 'rgba(7, 16, 27, 0.78)';
       ctx.fillRect(16, 14, 336, 54);
-      ctx.strokeStyle = 'rgba(148, 184, 218, 0.22)';
+      ctx.strokeStyle = 'rgba(224, 169, 79, 0.36)';
+      ctx.lineWidth = 1.2;
       ctx.strokeRect(16, 14, 336, 54);
 
       const objPct = GameState.objectives ? Math.round(GameState.objectives.haulProgress * 100) : 0;
       ctx.fillStyle = '#e0a94f';
       ctx.font = '800 11px system-ui, sans-serif';
-      ctx.fillText(`SHIFT ${lvl.id} [${(lvl.tier || 'Shift').toUpperCase()}] • ${lvl.name.toUpperCase()}`, 28, 31);
+      ctx.fillText(`⚓ SHIFT ${lvl.id} [${(lvl.tier || 'Shift').toUpperCase()}] • ${lvl.name.toUpperCase()}`, 26, 30);
 
       const cVec = WaterSystem.getCurrentVector(b.x, GameState.elapsedTime);
       const knots = Math.abs(cVec.x).toFixed(0);
-      const dirArrow = cVec.x > 5 ? '→ SEAWARD' : cVec.x < -5 ? '← SHOREWARD' : '≈ SLACK TIDE';
+      const dirArrow = cVec.x > 5 ? '→ SEAWARD' : cVec.x < -5 ? '← SHOREWARD' : '≈ SLACK';
       ctx.fillStyle = cVec.x > 26 ? '#fde68a' : cVec.x < -5 ? '#6ee7b7' : '#bae6fd';
-      ctx.font = '700 11px system-ui, sans-serif';
-      ctx.fillText(`Cur: ${knots}kt ${dirArrow} • Hull: ${b.hullIntegrity}% • Haul: ${objPct}%`, 28, 49);
+      ctx.font = '700 10.5px system-ui, sans-serif';
+      ctx.fillText(`🌊 ${knots}kt ${dirArrow}  •  Hull ${b.hullIntegrity}%  •  Barge ${objPct}%`, 26, 47);
 
       // Subtle animated current intensity bar inside banner
       const barPct = clamp(Math.abs(cVec.x) / 56, 0, 1);
       ctx.fillStyle = '#0f172a';
-      ctx.fillRect(28, 56, 140, 4);
+      ctx.fillRect(26, 54, 140, 5);
       ctx.fillStyle = cVec.x > 26 ? '#fbbf24' : cVec.x < -5 ? '#34d399' : '#38bdf8';
-      ctx.fillRect(28, 56, 140 * barPct, 4);
+      ctx.fillRect(26, 54, 140 * barPct, 5);
 
       if (!GameState.water.eddiesActive) {
         ctx.fillStyle = '#6ee7b7';
-        ctx.font = '800 9px system-ui, sans-serif';
-        ctx.fillText('MOON-TIDE EDDIES: INACTIVE', 182, 60);
+        ctx.font = '800 8.5px system-ui, sans-serif';
+        ctx.fillText('MOON-TIDE EDDIES: INACTIVE', 178, 59);
       }
 
       // Prominent Central Mechanical Pressure Gauge
@@ -4202,29 +4215,39 @@
 
       // Top-right Chain Tension & Node Load Panel
       const gx = LOGICAL_WIDTH - 246;
-      ctx.fillStyle = 'rgba(7, 16, 27, 0.72)';
+      ctx.fillStyle = 'rgba(7, 16, 27, 0.78)';
       ctx.fillRect(gx, 14, 230, 54);
-      ctx.strokeStyle = 'rgba(148, 184, 218, 0.22)';
+      ctx.strokeStyle = 'rgba(224, 169, 79, 0.36)';
       ctx.strokeRect(gx, 14, 230, 54);
 
       const selCap = CapstanSystem.getSelected();
       ctx.fillStyle = '#e0a94f';
       ctx.font = '800 10px system-ui, sans-serif';
-      ctx.fillText(`NODE ${selCap.id}: ${selCap.name.toUpperCase()}`, gx + 12, 30);
+      ctx.fillText(`◎ NODE ${selCap.id}: ${selCap.name.toUpperCase()}`, gx + 10, 30);
+
+      // Brake status badge inside top-right panel
+      ctx.textAlign = 'right';
+      ctx.fillStyle = selCap.brakeEngaged ? '#fda4af' : '#6ee7b7';
+      ctx.font = '800 8.5px system-ui, sans-serif';
+      ctx.fillText(selCap.brakeEngaged ? '⛨ BRAKED' : '⚙ FREE', gx + 220, 30);
+      ctx.textAlign = 'left';
 
       // Chain tension bar
       ctx.fillStyle = '#94adc8';
       ctx.font = '700 10px system-ui, sans-serif';
-      ctx.fillText(`TENSION ${Math.round(ch.tension * 100)}%`, gx + 12, 53);
+      ctx.fillText(`⛓ TENSION ${Math.round(ch.tension * 100)}%`, gx + 10, 53);
       ctx.fillStyle = '#0f172a';
-      ctx.fillRect(gx + 106, 45, 112, 9);
+      ctx.fillRect(gx + 108, 45, 110, 9);
       // Sweet tension zone markers (22%..80%) during Stage 1 tutorial
       if (GameState.tutorial.enabled) {
         ctx.fillStyle = 'rgba(52, 211, 153, 0.22)';
-        ctx.fillRect(gx + 106 + 112 * 0.22, 44, 112 * 0.58, 11);
+        ctx.fillRect(gx + 108 + 110 * 0.22, 44, 110 * 0.58, 11);
       }
       ctx.fillStyle = ch.tension > 0.78 ? '#fb7185' : '#34d399';
-      ctx.fillRect(gx + 106, 45, 112 * ch.tension, 9);
+      ctx.fillRect(gx + 108, 45, 110 * ch.tension, 9);
+
+      // Top-right Active Hazards & Level Objective Card
+      this.drawActiveHazardsAndObjectiveHUD(ctx, gx);
 
       // Introductory Step-by-Step Tutorial Panel (Shift 1 only)
       this.drawTutorialCard(ctx, GameState.elapsedTime);
@@ -4232,6 +4255,62 @@
       // Advanced 4-Node Load Balance & Moving Eddy HUD (Shifts 4-5)
       this.drawAdvancedLoadHUD(ctx, GameState.elapsedTime);
 
+      ctx.restore();
+    },
+
+    drawActiveHazardsAndObjectiveHUD(ctx, gx) {
+      const obj = GameState.objectives || {};
+      const cols = GameState.collisions || {};
+      const w = GameState.water;
+      const lvl = LevelSystem.getCurrentLevel();
+
+      // Gather active hazards concisely
+      const hazards = [];
+      if (cols.inEddy || cols.chainInEddy) hazards.push('🌀 EDDY HIT');
+      else if (cols.eddyWarningActive) hazards.push('⚠ EDDY SOON');
+      else if (w.eddiesActive && w.eddies && w.eddies.some((e) => e.active && e.state === 'active')) {
+        hazards.push(w.movingEddies ? '🌀 MOVING EDDIES' : '🌀 EDDIES');
+      }
+      if (GameState.obstacles.some((o) => o.type === 'gate')) hazards.push('🚧 GATE');
+      if (GameState.obstacles.some((o) => o.type === 'reef')) hazards.push('🪨 REEF');
+      if (GameState.obstacles.some((o) => o.type === 'buoy')) hazards.push('⭕ BUOY');
+      if (GameState.chain.snagCount > 0) hazards.push('⛓ SNAG');
+
+      const hazardSummary = hazards.length ? hazards.slice(0, 3).join(' • ') : '✓ CALM COVE';
+      const pct = Math.round((obj.haulProgress || 0) * 100);
+      const y = 74;
+
+      ctx.save();
+      ctx.fillStyle = 'rgba(7, 16, 27, 0.78)';
+      ctx.fillRect(gx, y, 230, 56);
+      ctx.strokeStyle = cols.inEddy || cols.chainInEddy ? 'rgba(251, 113, 133, 0.55)' : 'rgba(148, 184, 218, 0.24)';
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(gx, y, 230, 56);
+
+      // Barge Progress / Objective row
+      ctx.fillStyle = '#7dd3fc';
+      ctx.font = '800 9px system-ui, sans-serif';
+      const goalLabel = cols.inDockingZone
+        ? `⛵ MOORING HOLD ${Math.round((obj.berthProgress || 0) * 100)}%`
+        : `⛵ OBJECTIVE: BERTH (${pct}%)`;
+      ctx.fillText(goalLabel, gx + 10, y + 14);
+
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(gx + 10, y + 19, 210, 5);
+      ctx.fillStyle = cols.inDockingZone ? '#34d399' : '#38bdf8';
+      ctx.fillRect(gx + 10, y + 19, 210 * clamp(obj.haulProgress || 0, 0, 1), 5);
+
+      // Short level objective / hazard line
+      ctx.fillStyle = hazards.length
+        ? (cols.inEddy || cols.chainInEddy ? '#fda4af' : '#fde68a')
+        : '#6ee7b7';
+      ctx.font = '800 9px system-ui, sans-serif';
+      ctx.fillText(`HAZARDS: ${hazardSummary}`, gx + 10, y + 36);
+
+      ctx.fillStyle = '#94adc8';
+      ctx.font = '600 8.5px system-ui, sans-serif';
+      const shortObj = (lvl.objectiveLabel || lvl.name).slice(0, 42);
+      ctx.fillText(shortObj, gx + 10, y + 49);
       ctx.restore();
     },
 
@@ -4785,8 +4864,13 @@
 
       // Gameplay DOM refs
       this.elLevel = document.getElementById('ui-level');
+      this.elNode = document.getElementById('ui-node');
       this.elPressure = document.getElementById('ui-pressure');
+      this.elTension = document.getElementById('ui-tension');
+      this.elProgress = document.getElementById('ui-progress');
+      this.elCurrent = document.getElementById('ui-current');
       this.elScore = document.getElementById('ui-score');
+      this.elPauseBtn = document.getElementById('btn-pause');
       this.elBrakeBtn = document.getElementById('ctrl-brake');
       this.elHaulBtn = document.getElementById('ctrl-haul');
       this.elSlackBtn = document.getElementById('ctrl-slack');
@@ -4977,9 +5061,11 @@
           'RESTART SHIFT',
           () => this.restartLevel()
         );
+        this.syncHUD();
       } else if (GameState.status === 'paused') {
         GameState.status = 'playing';
         this.elOverlay.classList.add('hidden');
+        this.syncHUD();
       }
     },
 
@@ -4994,6 +5080,8 @@
     syncSoundUI() {
       const icon = GameState.sound.muted ? '🔇' : '🔊';
       this.elSoundBtn.textContent = icon;
+      this.elSoundBtn.classList.toggle('is-muted', GameState.sound.muted);
+      this.elSoundBtn.setAttribute('aria-pressed', String(GameState.sound.muted));
       this.elMenuSoundIcon.textContent = icon;
       this.elMenuSoundText.textContent = GameState.sound.muted ? 'Sound: OFF' : 'Sound: ON';
       this.elMenuSoundBtn.classList.toggle('muted', GameState.sound.muted);
@@ -5101,8 +5189,36 @@
       const pVal = Math.round(GameState.pressure.value);
       this.elPressure.textContent = `${pVal}%`;
       this.elPressure.className = 'chip-value' + (pVal >= 80 ? ' danger' : pVal >= 55 ? ' warn' : '');
-      this.elScore.textContent = String(GameState.score);
+
       const sel = CapstanSystem.getSelected();
+      if (this.elNode && sel) {
+        this.elNode.textContent = sel.id;
+      }
+      const tVal = Math.round(GameState.chain.tension * 100);
+      if (this.elTension) {
+        this.elTension.textContent = `${tVal}%`;
+        this.elTension.className = 'chip-value' + (tVal >= 82 ? ' danger' : tVal >= 60 ? ' warn' : '');
+      }
+      const progVal = GameState.objectives ? Math.round(GameState.objectives.haulProgress * 100) : 0;
+      if (this.elProgress) {
+        this.elProgress.textContent = GameState.collisions.inDockingZone ? 'BERTH ✓' : `${progVal}%`;
+        this.elProgress.className = 'chip-value' + (GameState.collisions.inDockingZone ? ' ok' : '');
+      }
+      if (this.elCurrent) {
+        const cVec = WaterSystem.getCurrentVector(GameState.barge.x, GameState.elapsedTime);
+        const dirGlyph = cVec.x > 5 ? '→' : cVec.x < -5 ? '←' : '≈';
+        this.elCurrent.textContent = `${Math.abs(cVec.x).toFixed(0)}kt ${dirGlyph}`;
+        this.elCurrent.className = 'chip-value' + (cVec.x > 26 ? ' warn' : '');
+      }
+
+      if (this.elPauseBtn) {
+        const paused = GameState.status === 'paused';
+        this.elPauseBtn.textContent = paused ? '▶' : '❚❚';
+        this.elPauseBtn.classList.toggle('is-active', paused);
+        this.elPauseBtn.setAttribute('aria-pressed', String(paused));
+      }
+
+      this.elScore.textContent = String(GameState.score);
       this.elBrakeBtn.classList.toggle('engaged', Boolean(sel && sel.brakeEngaged));
       this.elBrakeBtn.setAttribute('aria-pressed', String(Boolean(sel && sel.brakeEngaged)));
       if (this.elSwitchLabel && GameState.capstans.length) {

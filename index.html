@@ -146,25 +146,48 @@
         </button>
       </div>
 
-      <div class="hud-readouts">
+      <div class="hud-readouts" aria-label="Vessel Telemetry">
         <div class="readout-chip">
-          <span class="chip-label">LEVEL</span>
+          <span class="chip-icon" aria-hidden="true">⚓</span>
+          <span class="chip-label">SHIFT</span>
           <span id="ui-level" class="chip-value">1 / 5</span>
         </div>
+        <div class="readout-chip chip-secondary">
+          <span class="chip-icon" aria-hidden="true">◎</span>
+          <span class="chip-label">NODE</span>
+          <span id="ui-node" class="chip-value">A</span>
+        </div>
         <div class="readout-chip">
-          <span class="chip-label">PRESSURE</span>
+          <span class="chip-icon" aria-hidden="true">◔</span>
+          <span class="chip-label">PRESS</span>
           <span id="ui-pressure" class="chip-value">0%</span>
         </div>
         <div class="readout-chip">
+          <span class="chip-icon" aria-hidden="true">⛓</span>
+          <span class="chip-label">TENS</span>
+          <span id="ui-tension" class="chip-value">0%</span>
+        </div>
+        <div class="readout-chip">
+          <span class="chip-icon" aria-hidden="true">⛵</span>
+          <span class="chip-label">HAUL</span>
+          <span id="ui-progress" class="chip-value">0%</span>
+        </div>
+        <div class="readout-chip chip-secondary">
+          <span class="chip-icon" aria-hidden="true">🌊</span>
+          <span class="chip-label">TIDE</span>
+          <span id="ui-current" class="chip-value">14kt →</span>
+        </div>
+        <div class="readout-chip chip-secondary">
+          <span class="chip-icon" aria-hidden="true">★</span>
           <span class="chip-label">SCORE</span>
           <span id="ui-score" class="chip-value">0</span>
         </div>
       </div>
 
       <div class="top-actions">
-        <button id="btn-pause" class="tool-btn" type="button" title="Pause / Resume (P)">❚❚</button>
-        <button id="btn-restart" class="tool-btn" type="button" title="Restart Level (R)">⟳</button>
-        <button id="btn-sound" class="tool-btn" type="button" title="Toggle Sound (M)">🔊</button>
+        <button id="btn-pause" class="tool-btn" type="button" aria-pressed="false" aria-label="Pause or Resume" title="Pause / Resume (P)">❚❚</button>
+        <button id="btn-restart" class="tool-btn" type="button" aria-label="Restart Shift" title="Restart Level (R)">⟳</button>
+        <button id="btn-sound" class="tool-btn" type="button" aria-pressed="false" aria-label="Toggle Sound" title="Toggle Sound (M)">🔊</button>
       </div>
     </header>
 
@@ -225,7 +248,7 @@
       </button>
       <button id="ctrl-haul" class="deck-btn deck-haul" type="button" title="Ratchet & Haul Capstan (D / → / Space)">
         <span class="deck-icon">⚙</span>
-        <span class="deck-label">HAUL <small>(D / Space)</small></span>
+        <span class="deck-label">RATCHET <small>(D / Space)</small></span>
       </button>
     </footer>
   </div>
