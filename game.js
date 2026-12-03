@@ -1,3 +1,16 @@
+/**
+ * Halcyon Capstan — Nautical Harbor Engineering & Capstan Simulation Game
+ * Architecture:
+ *  1. Centralized GameState & Object Pool (ParticlePool)
+ *  2. Procedural Web Audio Engine (SoundSystem)
+ *  3. Progressive 5-Shift Campaign & Tutorial (LevelSystem, TutorialSystem, FxSystem)
+ *  4. Tidepool Water, Shifting Currents & Moon-Tide Eddies (WaterSystem)
+ *  5. Multi-Node Capstan Machinery & Verlet Anchor Chains (CapstanSystem, ChainSystem)
+ *  6. Barge Buoyancy/Drag & Boiler Pressure Control (BargeSystem, PressureSystem)
+ *  7. Custom 2D Collision Detection & SAT Separation (PhysicsSystem)
+ *  8. Unified Keyboard, Pointer & Touch Input (InputSystem)
+ *  9. Cached Offscreen Canvas Renderer & Fixed-Timestep Loop (Renderer, GameEngine)
+ */
 (() => {
   'use strict';
 
@@ -279,7 +292,20 @@
     },
 
     scheduleTone(delayMs, fn) {
-      const id = setTimeout(() => {
+      const id = setTimeout/**
+ * Halcyon Capstan — Nautical Harbor Engineering & Capstan Simulation Game
+ * Architecture:
+ *  1. Centralized GameState & Object Pool (ParticlePool)
+ *  2. Procedural Web Audio Engine (SoundSystem)
+ *  3. Progressive 5-Shift Campaign & Tutorial (LevelSystem, TutorialSystem, FxSystem)
+ *  4. Tidepool Water, Shifting Currents & Moon-Tide Eddies (WaterSystem)
+ *  5. Multi-Node Capstan Machinery & Verlet Anchor Chains (CapstanSystem, ChainSystem)
+ *  6. Barge Buoyancy/Drag & Boiler Pressure Control (BargeSystem, PressureSystem)
+ *  7. Custom 2D Collision Detection & SAT Separation (PhysicsSystem)
+ *  8. Unified Keyboard, Pointer & Touch Input (InputSystem)
+ *  9. Cached Offscreen Canvas Renderer & Fixed-Timestep Loop (Renderer, GameEngine)
+ */
+(() => {
         const idx = this.pendingTimers.indexOf(id);
         if (idx !== -1) this.pendingTimers.splice(idx, 1);
         fn();
@@ -311,7 +337,20 @@
         }
       }
       if (this.ctx.state === 'suspended') {
-        this.ctx.resume().catch(() => {});
+        this.ctx.resume().catch/**
+ * Halcyon Capstan — Nautical Harbor Engineering & Capstan Simulation Game
+ * Architecture:
+ *  1. Centralized GameState & Object Pool (ParticlePool)
+ *  2. Procedural Web Audio Engine (SoundSystem)
+ *  3. Progressive 5-Shift Campaign & Tutorial (LevelSystem, TutorialSystem, FxSystem)
+ *  4. Tidepool Water, Shifting Currents & Moon-Tide Eddies (WaterSystem)
+ *  5. Multi-Node Capstan Machinery & Verlet Anchor Chains (CapstanSystem, ChainSystem)
+ *  6. Barge Buoyancy/Drag & Boiler Pressure Control (BargeSystem, PressureSystem)
+ *  7. Custom 2D Collision Detection & SAT Separation (PhysicsSystem)
+ *  8. Unified Keyboard, Pointer & Touch Input (InputSystem)
+ *  9. Cached Offscreen Canvas Renderer & Fixed-Timestep Loop (Renderer, GameEngine)
+ */
+(() => {});
       }
       if (!this.ambienceActive && !GameState.sound.muted) {
         this.startOceanAmbience();
@@ -5890,7 +5929,20 @@
       if (!btn) return;
       if (this._pulseTimers[id]) clearTimeout(this._pulseTimers[id]);
       btn.classList.add('active');
-      this._pulseTimers[id] = setTimeout(() => {
+      this._pulseTimers[id] = setTimeout/**
+ * Halcyon Capstan — Nautical Harbor Engineering & Capstan Simulation Game
+ * Architecture:
+ *  1. Centralized GameState & Object Pool (ParticlePool)
+ *  2. Procedural Web Audio Engine (SoundSystem)
+ *  3. Progressive 5-Shift Campaign & Tutorial (LevelSystem, TutorialSystem, FxSystem)
+ *  4. Tidepool Water, Shifting Currents & Moon-Tide Eddies (WaterSystem)
+ *  5. Multi-Node Capstan Machinery & Verlet Anchor Chains (CapstanSystem, ChainSystem)
+ *  6. Barge Buoyancy/Drag & Boiler Pressure Control (BargeSystem, PressureSystem)
+ *  7. Custom 2D Collision Detection & SAT Separation (PhysicsSystem)
+ *  8. Unified Keyboard, Pointer & Touch Input (InputSystem)
+ *  9. Cached Offscreen Canvas Renderer & Fixed-Timestep Loop (Renderer, GameEngine)
+ */
+(() => {
         btn.classList.remove('active');
         delete this._pulseTimers[id];
       }, 160);
@@ -6010,8 +6062,8 @@
     },
   };
 
-  // Expose modular systems cleanly on window for debugging & future phase extensions
-  window.HalyconCapston = {
+  // Expose modular systems cleanly on window for debugging & automated verification
+  const api = {
     GameState,
     ParticlePool,
     SoundSystem,
@@ -6029,6 +6081,8 @@
     MenuOceanSystem,
     GameEngine,
   };
+  window.HalcyonCapstan = api;
+  window.HalyconCapston = api;
 
   window.addEventListener('DOMContentLoaded', () => {
     GameEngine.init();

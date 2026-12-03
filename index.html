@@ -1,16 +1,20 @@
 <!DOCTYPE html>
+<!-- =========================================================================
+     Halcyon Capstan — Nautical Harbor Capstan & Barge-Hauling HTML5 Game
+     Structure: Title Menu -> Instructions Modal -> Fixed 960x600 Stage + HUD
+     ========================================================================= -->
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Halycon Capston</title>
+  <title>Halcyon Capstan</title>
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
   <!-- ===================================================================== -->
   <!-- Interactive Introductory Menu Screen                                  -->
   <!-- ===================================================================== -->
-  <section id="intro-menu" class="intro-menu" aria-label="Halycon Capston Main Menu">
+  <section id="intro-menu" class="intro-menu" aria-label="Halcyon Capstan Main Menu">
     <canvas id="menu-ocean-canvas" aria-hidden="true"></canvas>
 
     <div class="menu-shell">
@@ -34,7 +38,7 @@
 
       <!-- Hero Title -->
       <header class="menu-hero">
-        <h1 class="menu-title">HALYCON CAPSTON</h1>
+        <h1 class="menu-title">HALCYON CAPSTAN</h1>
         <p class="menu-lead">
           Command the dockside capstan, manage chain ratcheting and boiler pressure, and haul heavy barges safely into berth.
         </p>
@@ -122,6 +126,9 @@
           <div class="inst-item">
             <strong>4. Cove Hazards &amp; Berth:</strong> Avoid buoys, submerged reefs, and descending lock gates. Keep the barge calm inside the green <em>Designated Docking Berth</em> until moored.
           </div>
+          <div class="inst-item">
+            <strong>5. Multi-Node Relay &amp; Moon-Tide Eddies:</strong> Press <kbd>Tab</kbd> (<kbd>1</kbd>–<kbd>4</kbd>) or tap a capstan to balance boiler heat across nodes. Watch eddy warning rings, trim pitch (<kbd>W</kbd>/<kbd>S</kbd>), or reposition (<kbd>T</kbd>).
+          </div>
         </div>
 
         <div class="overlay-buttons">
@@ -141,7 +148,7 @@
       <div class="brand-group">
         <button id="btn-menu" class="menu-back-btn" type="button" title="Return to Main Menu (Esc)">
           <span class="brand-emblem" aria-hidden="true">⚓</span>
-          <span class="brand-title">HALYCON CAPSTON</span>
+          <span class="brand-title">HALCYON CAPSTAN</span>
           <span class="menu-chip">MENU</span>
         </button>
       </div>
@@ -195,7 +202,7 @@
     <!-- Fixed Logical 960x600 Canvas Stage -->
     <main class="stage-container">
       <div class="canvas-aspect-box">
-        <canvas id="game-canvas" width="960" height="600" aria-label="Halycon Capston Game Canvas"></canvas>
+        <canvas id="game-canvas" width="960" height="600" aria-label="Halcyon Capstan Game Canvas"></canvas>
 
         <!-- Live Interaction Visual Feedback Banner -->
         <div id="interaction-feedback" class="interaction-feedback hidden" aria-live="polite"></div>
@@ -204,7 +211,7 @@
         <div id="overlay-screen" class="overlay-screen hidden">
           <div class="overlay-card">
             <div id="overlay-kicker" class="overlay-kicker">HARBOR LOCK ENGINEERING</div>
-            <h2 id="overlay-title" class="overlay-title">HALYCON CAPSTON</h2>
+            <h2 id="overlay-title" class="overlay-title">HALCYON CAPSTAN</h2>
             <p id="overlay-desc" class="overlay-desc"></p>
             <div id="overlay-metrics" class="overlay-metrics hidden"></div>
             <div class="overlay-buttons">
